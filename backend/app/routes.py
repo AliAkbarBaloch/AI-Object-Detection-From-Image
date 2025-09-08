@@ -15,6 +15,7 @@ count_ns = Namespace("Counting", path="/Counting", description="Endpoints for co
 correct_ns = Namespace("Correction", path="/Correction", description="Endpoints for correcting object counts")
 auth_ns = Namespace("Auth", path="/Auth", description="User authentication and history endpoints")
 
+
 api.add_namespace(count_ns)
 api.add_namespace(correct_ns)
 api.add_namespace(auth_ns)
@@ -246,6 +247,26 @@ class CorrectResource(Resource):
         except Exception as e:
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
+# routers.py (add inside count_ns or a new namespace)
+from flask import jsonify
+from auto_test_gen import run_batch_tests
+
+@count_ns.route('/auto_generate')
+class AutoGenerateResource(Resource):
+    def get(self):
+        """
+        Automatically generate multiple images with random objects,
+        run count_objects on each, save results in DB, and return them.
+        """
+        try:
+            user_id = request.args.get("user_id")
+            host_url = request.host_url
+            results = run_batch_tests(num_tests=5, max_objects=5, user_id=user_id, host_url=host_url)
+            return jsonify({"results": results})
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {"error": str(e)}, 500
 
 
 # -----------------------
