@@ -6,7 +6,8 @@ import requests
 from PIL import Image, ImageFilter
 import numpy as np
 
-from models.model import count_objects
+# Import the module, not the function, so tests can patch models.model.count_objects reliably
+from models import model as model_module
 from models.db import save_result
 
 API_URL = "http://llm-web.aieng.fim.uni-passau.de"
@@ -94,9 +95,9 @@ def generate_image(prompt, size=(512, 512)):
 def run_batch_tests(num_tests=5, max_objects=5, user_id=None, host_url="http://localhost:5000"):
     results = []
     for i in range(num_tests):
-        background = random.choice(
-            ["a sunny beach", "a snowy mountain", "a classroom", "a busy street", "a forest"]
-        )
+        background = random.choice([
+            "a sunny beach", "a snowy mountain", "a classroom", "a busy street", "a forest"
+        ])
         obj_type = random.choice(CANDIDATE_OBJECTS)
         count = random.randint(1, max_objects)
 
@@ -115,8 +116,8 @@ def run_batch_tests(num_tests=5, max_objects=5, user_id=None, host_url="http://l
         save_path = os.path.join(UPLOAD_DIR, filename)
         img.save(save_path)
 
-        # Run detection with count_objects
-        result = count_objects(save_path, obj_type)
+        # Run detection using the module reference (allows patching in tests)
+        result = model_module.count_objects(save_path, obj_type)
 
         # Save into DB
         db_image_path = f"uploads/{filename}"
