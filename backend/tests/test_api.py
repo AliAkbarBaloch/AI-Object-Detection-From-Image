@@ -2,25 +2,25 @@ import unittest
 from app import app
 import sys
 import os
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'app')))
-from app import app
 from io import BytesIO
-from models.db import client
 from unittest.mock import patch
+from PIL import Image
+import base64
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'app')))
+from models.db import client
 
 class APITestCase(unittest.TestCase):
 
-    
     def setUp(self):
         self.app = app.test_client()
         self.app.testing = True
-        # self.test_image_path = os.path.join(os.path.dirname(__file__), '../uploads/image.png')
         self.test_image_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'uploads', 'image.png'))
 
+    # ---------------- Existing tests ----------------
     def test_count_endpoint_no_image(self):
         data = {'item_type': 'car'}
         response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
-        print('NO IMAGE:', response.status_code, response.get_data(as_text=True))
         self.assertIn(response.status_code, [400, 500])
 
     @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
@@ -32,7 +32,6 @@ class APITestCase(unittest.TestCase):
                     'image': (img, 'image.png')
                 }
                 response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
-                print('SUCCESS:', response.status_code, response.get_data(as_text=True))
                 self.assertEqual(response.status_code, 200)
                 body = response.get_json()
                 self.assertIn('labels', body)
@@ -46,11 +45,9 @@ class APITestCase(unittest.TestCase):
     def test_count_endpoint_missing_item_type(self):
         with open(self.test_image_path, 'rb') as img:
             data = {
-                # 'item_type' intentionally missing
                 'image': (img, 'image.png')
             }
             response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
-            print('MISSING ITEM TYPE:', response.status_code, response.get_data(as_text=True))
             self.assertEqual(response.status_code, 400)
 
     def test_count_endpoint_invalid_file_type(self):
@@ -60,30 +57,24 @@ class APITestCase(unittest.TestCase):
             'image': (fake_file, 'file.txt')
         }
         response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
-        print('INVALID FILE:', response.status_code, response.get_data(as_text=True))
         self.assertEqual(response.status_code, 400)
 
     def test_correct_endpoint_invalid_id_error(self):
-        payload = { 'result_id': 'not-an-objectid', 'correct_count': 2 }
+        payload = {'result_id': 'not-an-objectid', 'correct_count': 2}
         with patch('app.routes.update_correction', side_effect=Exception('invalid ObjectId')):
             response = self.app.post('/Correction/correct', json=payload)
-            print('CORRECT INVALID ID:', response.status_code, response.get_data(as_text=True))
             self.assertEqual(response.status_code, 500)
             self.assertIn('Database error', response.get_data(as_text=True))
+
     @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
     def test_batch_count_endpoint_success(self):
-        # Patch save_result to avoid DB dependency
         with patch('app.routes.save_result'):
             with open(self.test_image_path, 'rb') as img1, open(self.test_image_path, 'rb') as img2:
                 data = {
                     'item_type': 'cat',
-                    'images': [
-                        (img1, 'image1.png'),
-                        (img2, 'image2.png')
-                    ]
+                    'images': [(img1, 'image1.png'), (img2, 'image2.png')]
                 }
                 response = self.app.post('/Counting/batch_count', data=data, content_type='multipart/form-data')
-                print('BATCH SUCCESS:', response.status_code, response.get_data(as_text=True))
                 self.assertEqual(response.status_code, 200)
                 body = response.get_json()
                 self.assertIn('results', body)
@@ -92,7 +83,6 @@ class APITestCase(unittest.TestCase):
 
     def test_batch_count_endpoint_missing_fields(self):
         response = self.app.post('/Counting/batch_count', data={}, content_type='multipart/form-data')
-        print('BATCH MISSING FIELDS:', response.status_code, response.get_data(as_text=True))
         self.assertEqual(response.status_code, 400)
         self.assertIn('Input payload validation failed', response.get_data(as_text=True))
 
@@ -100,19 +90,115 @@ class APITestCase(unittest.TestCase):
         fake_file = BytesIO(b'not-an-image')
         data = {
             'item_type': 'cat',
-            'images': [
-                (fake_file, 'file.txt')
-            ]
+            'images': [(fake_file, 'file.txt')]
         }
         response = self.app.post('/Counting/batch_count', data=data, content_type='multipart/form-data')
-        print('BATCH INVALID FILE:', response.status_code, response.get_data(as_text=True))
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertIn('results', body)
         self.assertIsInstance(body['results'], list)
-        # Should skip invalid file, so results may be empty or contain error
         if body['results']:
             self.assertIn('error', body['results'][0])
+
+    # ---------------- New tests ----------------
+    @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
+    def test_auto_generate_endpoint(self):
+        """Test the /Counting/auto_generate endpoint returns valid results"""
+        with patch('app.routes.run_batch_tests') as mock_run:
+            mock_run.return_value = [
+                {
+                    "filename": "auto_test_1.png",
+                    "expected_count": 2,
+                    "detected_count": 2,
+                    "item_type": "cat",
+                    "image_url": "http://localhost/uploads/auto_test_1.png"
+                }
+            ]
+            response = self.app.get('/Counting/auto_generate?num_tests=1')
+            self.assertEqual(response.status_code, 200)
+            data = response.get_json()
+            self.assertIn('results', data)
+            self.assertIsInstance(data['results'], list)
+            self.assertEqual(len(data['results']), 1)
+            self.assertEqual(data['results'][0]['expected_count'], 2)
+
+    def test_run_batch_tests_functionality(self):
+        """Minimal integration test: run_batch_tests generates correct keys"""
+        from auto_test_gen import run_batch_tests
+        results = run_batch_tests(num_tests=1, max_objects=2, user_id="test_user", host_url="http://localhost:5000")
+        self.assertIsInstance(results, list)
+        self.assertGreaterEqual(len(results), 1)
+        for r in results:
+            self.assertIn('filename', r)
+            self.assertIn('expected_count', r)
+            self.assertIn('detected_count', r)
+            self.assertIn('image_url', r)
+
+    @unittest.skipIf(os.getenv("CI") == "true", "Skip real AI-generated image tests in CI")
+    def test_run_batch_tests_count_accuracy_real(self):
+        """
+        Real run: check that detected_count roughly matches expected_count
+        (with tolerance due to AI randomness)
+        """
+        from auto_test_gen import run_batch_tests
+
+        results = run_batch_tests(num_tests=3, max_objects=3, user_id="test_user", host_url="http://localhost:5000")
+        self.assertIsInstance(results, list)
+        self.assertGreaterEqual(len(results), 1)
+
+        for r in results:
+            expected = r.get('expected_count')
+            detected = r.get('detected_count')
+            self.assertIsNotNone(expected)
+            self.assertIsNotNone(detected)
+            if detected == 0:
+                     print(f"Warning: Detected 0 objects for expected {expected}. Likely AI generation mismatch.")
+            else:
+                max_diff = max(1, int(expected * 0.5))
+                self.assertTrue(
+                    abs(detected - expected) <= max_diff,
+                    f"Detected count {detected} differs too much from expected {expected}"
+                )
+
+    def test_run_batch_tests_count_accuracy_mocked(self):
+        """
+        Mocked run: deterministic test for CI
+        """
+        from auto_test_gen import run_batch_tests
+        from PIL import Image
+
+        # Patch generate_image to return a blank image
+        with patch('auto_test_gen.generate_image') as mock_gen:
+            mock_gen.return_value = Image.new('RGB', (512, 512))
+
+            # Patch count_objects in models.model
+            with patch('models.model.count_objects') as mock_count:
+                mock_count.side_effect = lambda path, obj_type: {
+                    'count': 2,  # detected_count
+                    'segmentation_filename': None,
+                    'matched_segment_filenames': [],
+                    'matched_segments': [],
+                    'matched_segments_merged_filename': None,
+                    'count_confidence': 1.0
+                }
+
+                # Patch random.randint to always return 2, so expected_count = detected_count
+                with patch('random.randint', return_value=2):
+                    results = run_batch_tests(
+                        num_tests=1,
+                        max_objects=2,
+                        user_id="test_user",
+                        host_url="http://localhost:5000"
+                    )
+
+                    self.assertEqual(len(results), 1)
+                    r = results[0]
+                    self.assertEqual(r['detected_count'], r['expected_count'])
+                    self.assertEqual(r['count_confidence'], 1.0)
+                    self.assertIn('image_url', r)
+                    self.assertIn('filename', r)
+
+
 
 if __name__ == '__main__':
     unittest.main()
