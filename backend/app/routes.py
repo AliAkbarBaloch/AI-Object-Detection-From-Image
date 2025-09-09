@@ -2,6 +2,8 @@ from app import app  # import app, not api
 from flask import request
 from flask_restx import Resource, fields
 from werkzeug.exceptions import BadRequest
+from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
+import time
 
 # Access Api via app.api
 api = app.api
@@ -21,6 +23,72 @@ api.add_namespace(auth_ns)
 
 
 
+ACCURACY = Gauge("model_accuracy", "Model accuracy")
+PRECISION = Gauge("model_precision", "Model precision")
+RECALL = Gauge("model_recall", "Model recall")
+
+MODEL_CONFIDENCE = Gauge(
+    "model_confidence",
+    "Model confidence per predicted label",
+    ["label"]
+)
+
+INFERENCE_TIME = Histogram(
+    "model_inference_time_seconds",
+    "Time taken for model inference",
+    ["model"]
+)
+
+OVERALL_LATENCY = Histogram(
+    "overall_response_time_seconds",
+    "Overall API response time"
+)
+
+# Metadata metrikleri
+IMAGE_WIDTH = Gauge("image_width_px", "Width of processed images in pixels")
+IMAGE_HEIGHT = Gauge("image_height_px", "Height of processed images in pixels")
+
+OBJECT_TYPE = Gauge(
+    "object_type_counted",
+    "Number of objects counted by type",
+    ["type"]
+)
+
+COUNT_RESULT = Gauge(
+    "predicted_object_count",
+    "Count of objects determined by the app"
+)
+
+SEGMENTS_FOUND = Gauge(
+    "segments_found",
+    "Number of segments found in the image"
+)
+
+DIFFERENT_OBJECT_TYPES = Gauge(
+    "different_object_types",
+    "Number of different object types found"
+)
+
+AVG_SEGMENT_RES = Gauge(
+    "avg_segment_resolution",
+    "Average segment resolution"
+)
+
+MODELS_USED = Gauge(
+    "models_used_in_pipeline",
+    "Types of models used in the pipeline",
+    ["model"]
+)
+
+model_metrics = {
+    "resnet50": {"accuracy": [], "precision": [], "recall": []},
+    "sam": {"accuracy": [], "precision": [], "recall": []},
+    "zero_shot": {"accuracy": [], "precision": [], "recall": []}
+}
+
+
+
+
 # Single image parser
 count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
@@ -30,6 +98,23 @@ count_parser.add_argument('image', location='files', type=FileStorage, required=
 batch_count_parser = count_ns.parser()
 batch_count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 batch_count_parser.add_argument('images', location='files', type=FileStorage, required=True, action='append', help='Image files')
+
+def compute_average_metrics():
+    """Calculate average accuracy, precision, and recall across all models."""
+    avg = {"accuracy": 0, "precision": 0, "recall": 0}
+    total_models = len(model_metrics)
+
+    for metric in ["accuracy", "precision", "recall"]:
+        total_sum = 0
+        total_count = 0
+        for model in model_metrics.values():
+            values = model[metric]
+            if len(values) > 0:
+                total_sum += sum(values) / len(values)
+                total_count += 1
+        avg[metric] = round(total_sum / total_count, 4) if total_count > 0 else 0
+    return avg
+
 @count_ns.route('/batch_count')
 class BatchCountResource(Resource):
     @count_ns.expect(batch_count_parser)
@@ -145,6 +230,7 @@ class CountResource(Resource):
     @count_ns.expect(count_parser)
     @count_ns.doc(description="Upload an image and get object count, labels, and segments")
     def post(self):
+        start_time = time.time()
         try:
             try:
                 args = count_parser.parse_args()
@@ -171,7 +257,10 @@ class CountResource(Resource):
             except Exception as e:
                 return {'error': f'Failed to save image: {str(e)}'}, 500
             try:
+                inference_start = time.time()
                 result = count_objects(image_path_abs, item_type)
+                inference_time = time.time() - inference_start
+                INFERENCE_TIME.labels(model="ResNet50").observe(inference_time)
             except Exception as e:
                 return {'error': f'Model error: {str(e)}'}, 500
             # Store relative path in DB
@@ -209,6 +298,52 @@ class CountResource(Resource):
                 for m in matched_segments_meta
             ]
             merged_matches_url = request.host_url.rstrip('/') + f"/{merged_matches_path}" if merged_matches_path else None
+            MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
+            from PIL import Image
+            with Image.open(image_path_abs) as img:
+                width, height = img.size
+
+            IMAGE_WIDTH.set(width)
+            IMAGE_HEIGHT.set(height)
+
+            OBJECT_TYPE.labels(type=item_type).set(result['count'])
+            COUNT_RESULT.set(result['count'])
+            SEGMENTS_FOUND.set(result.get("segments", 0))
+            DIFFERENT_OBJECT_TYPES.set(len(result.get("labels", [])))
+            AVG_SEGMENT_RES.set((width * height) / max(result.get("segments", 1), 1))
+            MODELS_USED.labels(model="ResNet50").set(1)
+
+            model_metrics["resnet50"]["accuracy"].append(1.0 if result["count"] > 0 else 0.0)
+            model_metrics["resnet50"]["precision"].append(result.get("count_confidence", 0.0))
+            model_metrics["resnet50"]["recall"].append(result.get("count_confidence", 0.0))
+
+            # SAM - segmentation
+            # SAM - segmentation
+            model_metrics["sam"]["accuracy"].append(1.0 if result.get("segments", 0) > 0 else 0.0)
+            model_metrics["sam"]["precision"].append(
+            min(1.0, len(result.get("matched_segment_filenames", [])) / max(result.get("segments", 1), 1))
+            )
+            model_metrics["sam"]["recall"].append(
+            min(1.0, len(result.get("matched_segment_filenames", [])) / max(len(result.get("labels", [])), 1))
+            )
+
+
+            # Zero-shot classifier
+            model_metrics["zero_shot"]["accuracy"].append(1.0 if result.get("count", 0) > 0 else 0.0)
+            model_metrics["zero_shot"]["precision"].append(result.get("count_confidence", 0.0))
+            model_metrics["zero_shot"]["recall"].append(result.get("count_confidence", 0.0))
+
+            # === Compute average metrics ===
+            averages = compute_average_metrics()
+
+            # === Update Prometheus Gauges ===
+            ACCURACY.set(averages["accuracy"])
+            PRECISION.set(averages["precision"])
+            RECALL.set(averages["recall"])
+
+            latency = time.time() - start_time
+            OVERALL_LATENCY.observe(latency)
+
             print("image_url:", image_url)
             return {
                 'result_id': str(result_id),
@@ -247,6 +382,33 @@ class CorrectResource(Resource):
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
 
+
+from flask import jsonify
+from auto_test_gen import run_batch_tests
+
+@count_ns.route('/auto_generate')
+class AutoGenerateResource(Resource):
+    def get(self):
+        """
+        Automatically generate multiple images with random objects,
+        run count_objects on each, save results in DB, and return them.
+        """
+        try:
+            user_id = request.args.get("user_id")
+            host_url = request.host_url
+            results = run_batch_tests(num_tests=5, max_objects=5, user_id=user_id, host_url=host_url)
+            return jsonify({"results": results})
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {"error": str(e)}, 500
+
+
+
+
+@app.route("/metrics")
+def metrics():
+    return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
 
 # -----------------------
 # Auth and user endpoints
