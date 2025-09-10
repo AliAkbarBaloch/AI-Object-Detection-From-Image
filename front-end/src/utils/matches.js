@@ -35,23 +35,16 @@ export function buildMatchCaption(m) {
   const rawLabel = (m.label || "").trim();
   const rawPredFull = (m.predicted_class || "").trim();
   const predTokens = rawPredFull.split(/\s*,\s*/).filter(Boolean);
-  const labelLower = rawLabel.toLowerCase();
-  // pick a primary predicted token not identical to label
-  const primaryPred = predTokens.find(t => t.toLowerCase() !== labelLower) || predTokens[0] || "";
+  const primaryPred = predTokens[0] || "";
+  const haveLabel = !!rawLabel;
+  const havePred = !!primaryPred;
+
   let caption;
-  if (rawLabel && primaryPred) {
-    const primaryLower = primaryPred.toLowerCase();
-    const same = primaryLower === labelLower;
-    // If predicted list includes the label (generic) plus a more specific term, show label -> specific
-    if (!same && predTokens.some(t => t.toLowerCase() === labelLower)) {
-      caption = `${rawLabel} → ${primaryPred}`;
-    } else if (!same && rawLabel && primaryPred && primaryLower.indexOf(labelLower) === -1) {
-      // Different unrelated terms: predicted (primary) -> label (original inference -> final label)
-      caption = `${primaryPred} → ${rawLabel}`;
-    } else {
-      caption = rawLabel || primaryPred;
-    }
-  } else if (rawLabel || primaryPred) {
+  if (haveLabel && havePred) {
+    const same = rawLabel.toLowerCase() === primaryPred.toLowerCase();
+    // Always show both; use arrow when different, pipe when identical for clarity
+    caption = same ? `${rawLabel} | ${primaryPred}` : `${rawLabel} → ${primaryPred}`;
+  } else if (haveLabel || havePred) {
     caption = rawLabel || primaryPred;
   } else {
     caption = "N/A";

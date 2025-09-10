@@ -469,14 +469,19 @@ const ResultsPage = () => {
                             const segUrl = getPrimaryDisplayUrl(result);
                             const mergedUrl = getMergedDisplayUrl(result);
                             const normalized = normalizeMatches(result);
+
+                            // IMPORTANT: pass only the server-provided merged image (if any).
+                            // Do NOT fall back to the client collage here, so DetectionResult can show ALL tiles.
                             const enriched = {
                               ...result,
                               segmentation_url: segUrl,
                               matched_segments: normalized,
-                              matched_segments_merged_url: mergedUrl || collageCache[result._id || result.result_id] || null,
+                              matched_segments_merged_url: mergedUrl || null,
                               count: result.count ?? result.model_count,
                             };
+
                             navigate("/detection-result", { state: { result: enriched } });
+
                           }}
                           sx={{
                             alignSelf: "stretch",

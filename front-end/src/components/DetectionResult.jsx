@@ -81,93 +81,143 @@ function TrainingStrip({ exemplars, visible = 7 }) {
   const step = visible; // scroll by page
 
   return (
-    <Box sx={{ position: "relative", mt: 1, p: 1.5, borderRadius: 2, background: "#fafafa", boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.06)" }}>
-      <Typography variant="subtitle2" sx={{ fontWeight: 800, mb: 1, color: "#444" }}>
-        Training exemplars
-      </Typography>
-      <Box sx={{ position: "relative", display: "flex", alignItems: "center" }}>
-        {/* Left button */}
-        <IconButton
-          size="small"
-            onClick={() => canPrev && setStart(Math.max(0, start - step))}
-          disabled={!canPrev}
-          sx={{
-            position: "absolute",
-            left: -6,
-            zIndex: 2,
-            background: "#fff",
-            boxShadow: "0 2px 6px rgba(0,0,0,0.18)",
-            '&:hover': { background: '#f0f0f0' }
-          }}
-          aria-label="previous exemplars"
-        >
-          <ArrowBackIosNew fontSize="inherit" />
-        </IconButton>
+   <Box
+  sx={{
+    position: "relative",
+    mt: 0.5,
+    p: 0.75,
+    borderRadius: 1.5,
+    background: "#fafafa",
+    boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.06)",
+  }}
+>
+  <Typography
+    variant="subtitle2"
+    sx={{ fontWeight: 700, mb: -2, color: "#444", fontSize: 12 }}
+  >
+    Training exemplars
+  </Typography>
 
-        {/* Visible window */}
-        <Box
-          sx={{
-            ml: 4, // space for left button
-            mr: 4, // space for right button
-            width: '100%',
-            overflow: 'hidden'
-          }}
-        >
-          <Box sx={{ display: 'flex', gap: 1, transition: 'transform .35s' }}>
-            {windowItems.map((ex, i) => (
-              <Box key={start + i} sx={{ width: 130, flex: '0 0 130px', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                <Box
-                  sx={{
-                    width: '100%',
-                    aspectRatio: '1 / 1',
-                    borderRadius: 1.5,
-                    overflow: 'hidden',
-                    background: '#fff',
-                    boxShadow: '0 2px 8px rgba(0,0,0,0.08)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center'
-                  }}
-                >
-                  <img
-                    src={ex.url}
-                    alt={ex.label || 'exemplar'}
-                    style={{ width: '92%', height: '92%', objectFit: 'contain' }}
-                  />
-                </Box>
-                <Typography variant="caption" sx={{ mt: 0.5, color: '#333', fontWeight: 700 }}>
-                  {ex.label || '—'}
-                </Typography>
-              </Box>
-            ))}
+  <Box sx={{ position: "relative", display: "flex", alignItems: "center" }}>
+    {/* Left button (no negative offset) */}
+    <IconButton
+      size="small"
+      onClick={() => canPrev && setStart(Math.max(0, start - step))}
+      disabled={!canPrev}
+      sx={{
+        position: "absolute",
+        left: 4,
+        top: "50%",
+        transform: "translateY(-50%)",
+        zIndex: 2,
+        background: "#fff",
+        boxShadow: "0 1px 4px rgba(0,0,0,0.15)",
+        "&:hover": { background: "#f0f0f0" },
+      }}
+      aria-label="previous exemplars"
+    >
+      <ArrowBackIosNew fontSize="inherit" />
+    </IconButton>
+
+    {/* Visible window */}
+    <Box
+      sx={{
+        flex: 1,
+        px: 5.5,               // space for arrows on both sides
+        overflow: "hidden",
+        display: "flex",
+        justifyContent: "center", // <-- center the track
+      }}
+    >
+      {/* Track */}
+      <Box
+        sx={{
+          display: "flex",
+          gap: 0.75,
+          transition: "transform .35s",
+          mx: "auto",             // <-- keep it centered if narrower than window
+        }}
+      >
+        {windowItems.map((ex, i) => (
+          <Box
+            key={start + i}
+            sx={{
+              width: 100,
+              flex: "0 0 100px",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+            }}
+          >
+            <Box
+              sx={{
+                width: "100%",
+                aspectRatio: "1 / 1",
+                borderRadius: 1,
+                overflow: "hidden",
+                background: "#fff",
+                boxShadow: "0 1px 4px rgba(0,0,0,0.12)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <img
+                src={ex.url}
+                alt={ex.label || "exemplar"}
+                style={{
+                  maxWidth: "100%",
+                  maxHeight: "100%",
+                  objectFit: "contain",
+                  display: "block",
+                  margin: "0 auto",
+                }}
+              />
+            </Box>
+            <Typography
+              variant="caption"
+              sx={{ mt: 0.25, color: "#333", fontWeight: 600, fontSize: 11 }}
+            >
+              {ex.label || "—"}
+            </Typography>
           </Box>
-        </Box>
-
-        {/* Right button */}
-        <IconButton
-          size="small"
-          onClick={() => canNext && setStart(Math.min(total - visible, start + step))}
-          disabled={!canNext}
-          sx={{
-            position: 'absolute',
-            right: -6,
-            zIndex: 2,
-            background: '#fff',
-            boxShadow: '0 2px 6px rgba(0,0,0,0.18)',
-            '&:hover': { background: '#f0f0f0' }
-          }}
-          aria-label="next exemplars"
-        >
-          <ArrowForwardIos fontSize="inherit" />
-        </IconButton>
+        ))}
       </Box>
-      {/* Footer status */}
-      {total > visible && (
-        <Typography variant="caption" sx={{ display: 'block', mt: 1, textAlign: 'center', color: '#555' }}>
-          Showing {start + 1}-{end} of {total}
-        </Typography>
-      )}
     </Box>
+
+    {/* Right button */}
+    <IconButton
+      size="small"
+      onClick={() => canNext && setStart(Math.min(total - visible, start + step))}
+      disabled={!canNext}
+      sx={{
+        position: "absolute",
+        right: 4,
+        top: "50%",
+        transform: "translateY(-50%)",
+        zIndex: 2,
+        background: "#fff",
+        boxShadow: "0 1px 4px rgba(0,0,0,0.15)",
+        "&:hover": { background: "#f0f0f0" },
+      }}
+      aria-label="next exemplars"
+    >
+      <ArrowForwardIos fontSize="inherit" />
+    </IconButton>
+  </Box>
+
+  {/* Footer status */}
+  {total > visible && (
+    <Typography
+      variant="caption"
+      sx={{ display: "block", mt: 0.5, textAlign: "center", color: "#555", fontSize: 11 }}
+    >
+      Showing {start + 1}-{end} of {total}
+    </Typography>
+  )}
+</Box>
+
+
   );
 }
 
@@ -313,6 +363,7 @@ const DetectionResult = ({ result }) => {
                     sx={{
                       flex: 1.25,
                       minWidth: 300,
+                      minHeight:180,
                       borderRadius: 2.5,
                       background: "#f5f5f7",
                       boxShadow: "0 6px 24px rgba(25,118,210,0.12)",
@@ -320,14 +371,14 @@ const DetectionResult = ({ result }) => {
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
-                      p: { xs: 0.75, sm: 1 },
+                      p: { xs: 2.75, sm: 1 },
                     }}
                   >
                     {(segmentation_src || image_src) ? (
                       <img
                         src={segmentation_src || image_src}
                         alt={segmentation_src ? "Segmentation" : "Original"}
-                        style={{ width: "96%", height: "96%", objectFit: "contain", display: "block" }}
+                        style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
                       />
                     ) : null}
                   </Box>
@@ -336,32 +387,60 @@ const DetectionResult = ({ result }) => {
                   <Box
                     sx={{
                       flex: 1,
-                      minWidth: 260,
+                      minWidth: 300,
+                      minHeight: 150,
                       borderRadius: 2,
                       background: "#fff",
                       boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.06)",
                       overflow: "hidden",
                       display: "flex",
-                      flexDirection: "column",
-                      minHeight: 0,
+                      alignItems: "center",
+                      justifyContent: "center",
                     }}
                   >
                     {merged_matches_src ? (
-                      <Box sx={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", p: { xs: 1, sm: 1.25 } }}>
-                        <img src={merged_matches_src} alt="Matched Segments" style={{ width: "92%", height: "92%", objectFit: "contain" }} />
-                      </Box>
+                      <img
+                        src={merged_matches_src}
+                        alt="Matched Segments"
+                        style={{
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "contain",
+                          display: "block",
+                        }}
+                      />
                     ) : matches.length > 0 ? (
-                      <Box sx={{ flex: 1, minHeight: 0, overflow: "auto", p: { xs: 0.75, sm: 1 } }}>
-                        <Box sx={{ display: "grid", gridTemplateColumns: `repeat(auto-fill, minmax(${minThumb}px, 1fr))`, gap: 1.25 }}>
-                          {matches.map((m, i) => <Thumb key={i} data={m} />)}
+                      <Box
+                        sx={{
+                          flex: 1,
+                          width: "100%",
+                          height: "100%",
+                          overflow: "auto",
+                          p: { xs: 0.75, sm: 0 },
+                        }}
+                      >
+                        <Box
+                          sx={{
+                            display: "grid",
+                            gridTemplateColumns: `repeat(auto-fill, minmax(${minThumb}px, 1fr))`,
+                            gap: 1.25,
+                          }}
+                        >
+                          {matches.map((m, i) => (
+                            <Thumb key={i} data={m} />
+                          ))}
                         </Box>
                       </Box>
                     ) : (
-                      <Box sx={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "#777" }}>
-                        <Typography variant="body2">No matched segments</Typography>
-                      </Box>
+                      <Typography
+                        variant="body2"
+                        sx={{ color: "#777", textAlign: "center", width: "100%" }}
+                      >
+                        No matched segments
+                      </Typography>
                     )}
                   </Box>
+
                 </Box>
 
                 {/* Training exemplars (few-shot reference images) */}
@@ -383,11 +462,46 @@ const DetectionResult = ({ result }) => {
                 <TrainingStrip exemplars={exemplars} />
 
                 {/* Badges / Stats */}
-                <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-                  <Box sx={{ display: "flex", gap: 1 }}>
-                    {!!res.model_name && <Chip size="small" label={res.model_name} />}
-                    {!!res.few_shot_profile && <Chip size="small" label={`profile: ${res.few_shot_profile}`} />}
+                <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1.25, width: "100%" }}>
+                  {/* mode chips */}
+                  <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", justifyContent: "center" }}>
+                    {(() => {
+                      const mode = res.inference_mode || res.model_name;
+                      if (!mode) return null;
+                      const color = mode === 'few-shot-resnet' ? 'success' : (mode === 'few-shot-proto' ? 'info' : 'default');
+                      return <Chip size="small" color={color} label={mode} />;
+                    })()}
+                    {!!res.few_shot_profile && <Chip size="small" color="primary" label={`profile: ${res.few_shot_profile}`} />}
                   </Box>
+
+                  {/* class distribution (target-only via matched segments) */}
+                  {(() => {
+                    const ms = Array.isArray(res.matched_segments) ? res.matched_segments : [];
+                    let counts = ms.reduce((acc, m) => {
+                      const key = m?.label || m?.predicted_class;
+                      if (key) acc[key] = (acc[key] || 0) + 1;
+                      return acc;
+                    }, {});
+                    // Fallback: if API didn't provide matched_segments, derive from normalized matches shown
+                    if (!counts || Object.keys(counts).length === 0) {
+                      counts = (Array.isArray(matches) ? matches : []).reduce((acc, m) => {
+                        const key = m?.label;
+                        if (key) acc[key] = (acc[key] || 0) + 1;
+                        return acc;
+                      }, {});
+                    }
+                    const entries = Object.entries(counts || {});
+                    if (entries.length === 0) return null;
+                    return (
+                      <Box sx={{ mt: 0.5, display: "flex", flexWrap: "wrap", gap: 0.75, justifyContent: "center" }}>
+                        {entries.map(([k, v]) => (
+                          <Chip key={k} size="small" label={`${k}: ${v}`} variant="outlined" />
+                        ))}
+                      </Box>
+                    );
+                  })()}
+
+                  {/* base stats */}
                   <Box
                     sx={{
                       display: "flex",
@@ -411,6 +525,7 @@ const DetectionResult = ({ result }) => {
                     </Typography>
                   </Box>
                 </Box>
+
 
                 {/* Form */}
                 <Box sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>

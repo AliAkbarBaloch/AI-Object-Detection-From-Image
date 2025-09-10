@@ -18,6 +18,7 @@ else:
     results_collection = None
     users_collection = None
 
+# results_collection.delete_many({}) ##Deleting Records from Collection
 
 def _maybe_set(d: dict, key: str, value):
     """Only set key in dict if value is not None."""

@@ -1,40 +1,39 @@
 # routers.py
 import os
 import uuid
+import time
 from app import app
 from flask import request, jsonify, send_from_directory
 from flask_restx import Resource, fields, Namespace
 from werkzeug.exceptions import BadRequest
+from werkzeug.utils import secure_filename
+from werkzeug.datastructures import FileStorage
 from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
-import time
+
 # Access Api via app.api
 api = app.api
 
-from werkzeug.utils import secure_filename
-from werkzeug.datastructures import FileStorage
-
-api = app.api
-
-count_ns = Namespace("Counting", path="/Counting", description="Endpoints for counting objects in images")
+# ==== Namespaces ====
+count_ns   = Namespace("Counting",  path="/Counting",  description="Endpoints for counting objects in images")
 correct_ns = Namespace("Correction", path="/Correction", description="Endpoints for correcting object counts")
-auth_ns = Namespace("Auth", path="/Auth", description="User authentication and history endpoints")
-fewshot_ns = Namespace("FewShot", path="/FewShot", description="Manage few-shot profiles")
+auth_ns    = Namespace("Auth",      path="/Auth",      description="User authentication and history endpoints")
+fewshot_ns = Namespace("FewShot",   path="/FewShot",   description="Manage few-shot profiles")
 
 api.add_namespace(count_ns)
 api.add_namespace(correct_ns)
 api.add_namespace(auth_ns)
 api.add_namespace(fewshot_ns)
 
+# ==== Uploads ====
 UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-
 
 @app.route('/uploads/<filename>')
 def uploaded_file(filename):
     return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
 
-
+# ==== Model + DB ====
 from models.model import count_objects
 from models.db import (
     save_result,
@@ -44,16 +43,19 @@ from models.db import (
     get_user_by_email,
     get_password_for_email,
     get_results_for_user,
-    results_collection,   # <-- needed for post-insert stamping
+    results_collection,
 )
 
+# Few-shot profile manager (stores exemplar paths)
 from models.fewshot import FewShotManager
 fs_mgr = FewShotManager()
 
-# -----------------
-# Request parsers
-# -----------------
+# NEW: ResNet-50 few-shot trainer
+from models.resnet_fewshot import train_resnet_head, TrainConfig
 
+# -----------------
+# Metrics
+# -----------------
 ACCURACY = Gauge("model_accuracy", "Model accuracy")
 PRECISION = Gauge("model_precision", "Model precision")
 RECALL = Gauge("model_recall", "Model recall")
@@ -75,8 +77,7 @@ OVERALL_LATENCY = Histogram(
     "Overall API response time"
 )
 
-# Metadata metrikleri
-IMAGE_WIDTH = Gauge("image_width_px", "Width of processed images in pixels")
+IMAGE_WIDTH  = Gauge("image_width_px",  "Width of processed images in pixels")
 IMAGE_HEIGHT = Gauge("image_height_px", "Height of processed images in pixels")
 
 OBJECT_TYPE = Gauge(
@@ -85,25 +86,10 @@ OBJECT_TYPE = Gauge(
     ["type"]
 )
 
-COUNT_RESULT = Gauge(
-    "predicted_object_count",
-    "Count of objects determined by the app"
-)
-
-SEGMENTS_FOUND = Gauge(
-    "segments_found",
-    "Number of segments found in the image"
-)
-
-DIFFERENT_OBJECT_TYPES = Gauge(
-    "different_object_types",
-    "Number of different object types found"
-)
-
-AVG_SEGMENT_RES = Gauge(
-    "avg_segment_resolution",
-    "Average segment resolution"
-)
+COUNT_RESULT = Gauge("predicted_object_count", "Count of objects determined by the app")
+SEGMENTS_FOUND = Gauge("segments_found", "Number of segments found in the image")
+DIFFERENT_OBJECT_TYPES = Gauge("different_object_types", "Number of different object types found")
+AVG_SEGMENT_RES = Gauge("avg_segment_resolution", "Average segment resolution")
 
 MODELS_USED = Gauge(
     "models_used_in_pipeline",
@@ -117,9 +103,18 @@ model_metrics = {
     "zero_shot": {"accuracy": [], "precision": [], "recall": []}
 }
 
+# -----------------
+# Parsers
+# -----------------
+ALLOWED_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif')
 
+def _unique_filename(original_name: str) -> str:
+    base = secure_filename(original_name or 'upload')
+    name, ext = os.path.splitext(base)
+    suffix = uuid.uuid4().hex[:8]
+    return f"{name}_{suffix}{ext or ''}"
 
-# Single image parser
+# Counting parsers
 count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 count_parser.add_argument('image', location='files', type=FileStorage, required=True, help='Image file')
@@ -142,32 +137,49 @@ batch_count_parser.add_argument('stability_score_thresh', type=float, required=F
 batch_count_parser.add_argument('min_mask_region_area', type=int, required=False)
 batch_count_parser.add_argument('max_masks', type=int, required=False)
 
+# Few-shot parsers (ENCODER/CLIP REMOVED)
+create_parser = fewshot_ns.parser()
+create_parser.add_argument('name', type=str, required=True, help='Profile name')
+
+multi_add_parser = fewshot_ns.parser()
+multi_add_parser.add_argument('name',  type=str, required=True, location='form', help='Profile name')
+multi_add_parser.add_argument('label', type=str, required=True, location='form', help='Class label')
+multi_add_parser.add_argument('image',  location='files', type=FileStorage, required=False, help='One exemplar image (repeatable)')
+multi_add_parser.add_argument('images', location='files', type=FileStorage, required=False, action='append', help='Multiple exemplar images')
+
+# add near other fewshot endpoints
+train_parser = fewshot_ns.parser()
+train_parser.add_argument('name', type=str, required=True, help='Profile name to train')
+train_parser.add_argument('epochs', type=int, required=False, default=10)
+train_parser.add_argument('lr', type=float, required=False, default=1e-3)
+train_parser.add_argument('batch_size', type=int, required=False, default=16)
+train_parser.add_argument('weight_decay', type=float, required=False, default=1e-4)
+train_parser.add_argument('unfreeze_last_block', type=str, required=False, default="false",
+                          help="true/false (case-insensitive)")
+
+
+del_parser = fewshot_ns.parser()
+del_parser.add_argument('name', type=str, required=True, help='Profile name to delete')
+
+ex_parser = fewshot_ns.parser()
+ex_parser.add_argument("profile", type=str, required=True, help="Few-shot profile name")
+
+# -----------------
+# Helpers
+# -----------------
 def compute_average_metrics():
     """Calculate average accuracy, precision, and recall across all models."""
     avg = {"accuracy": 0, "precision": 0, "recall": 0}
-    total_models = len(model_metrics)
-
     for metric in ["accuracy", "precision", "recall"]:
         total_sum = 0
         total_count = 0
         for model in model_metrics.values():
             values = model[metric]
-            if len(values) > 0:
+            if values:
                 total_sum += sum(values) / len(values)
                 total_count += 1
         avg[metric] = round(total_sum / total_count, 4) if total_count > 0 else 0
     return avg
-
-# ---------------
-# Helpers
-# ---------------
-ALLOWED_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif')
-
-def _unique_filename(original_name: str) -> str:
-    base = secure_filename(original_name or 'upload')
-    name, ext = os.path.splitext(base)
-    suffix = uuid.uuid4().hex[:8]
-    return f"{name}_{suffix}{ext or ''}"
 
 def _persist_result_fields(result_id, model_name, fs_profile, result_dict):
     """Add computed fields to the result doc (post-insert) for history filtering."""
@@ -187,7 +199,6 @@ def _persist_result_fields(result_id, model_name, fs_profile, result_dict):
                 }}
             )
     except Exception:
-        # best-effort (insert already succeeded)
         pass
 
 def _serialize_for_response(host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path):
@@ -237,7 +248,7 @@ class BatchCountResource(Resource):
             mode = args.get('mode') or 'basic'
             few_shot_profile = args.get('few_shot_profile')
 
-            if not item_type or not image_files:
+            if not image_files:
                 return {'error': 'Missing item_type or images'}, 400
 
             results = []
@@ -281,7 +292,6 @@ class BatchCountResource(Resource):
                 fs_profile = result.get('few_shot_profile')
 
                 try:
-                    # Save ONLY fields accepted by db.save_result
                     result_id = save_result(
                         db_image_path,
                         item_type,
@@ -298,7 +308,6 @@ class BatchCountResource(Resource):
                     results.append({'filename': filename, 'error': f'Database error: {str(e)}'})
                     continue
 
-                # Stamp computed fields (model_name, few_shot_profile, labels, etc.)
                 _persist_result_fields(result_id, model_name, fs_profile, result)
 
                 host = request.host_url.rstrip('/')
@@ -314,13 +323,15 @@ class BatchCountResource(Resource):
                     'labels': result['labels'],
                     'segments': result['segments'],
                     'segment_sources': result.get('segment_sources'),
+                    'inference_mode': result.get('inference_mode'),
                     'model_name': model_name,
                     'few_shot_profile': fs_profile,
                     'image_url': image_url,
                     'segmentation_url': segmentation_url,
                     'matched_segment_urls': matched_segment_urls,
                     'matched_segments': matched_segments,
-                    'matched_segments_merged_url': merged_matches_url
+                    'matched_segments_merged_url': merged_matches_url,
+                    'fs_debug': result.get('fs_debug')
                 })
 
             return {'results': results}, 200
@@ -328,7 +339,6 @@ class BatchCountResource(Resource):
             import traceback
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
-
 
 # -------------------------
 # Counting: Single endpoint
@@ -359,8 +369,10 @@ class CountResource(Resource):
             mode = args.get('mode') or 'basic'
             few_shot_profile = args.get('few_shot_profile')
 
+            # Enforce required item_type for this route
             if not item_type:
                 return {'error': 'Missing item_type'}, 400
+
             if not image_file or not getattr(image_file, 'filename', ''):
                 return {'error': 'No image uploaded'}, 400
             if not image_file.filename.lower().endswith(ALLOWED_EXTS):
@@ -403,7 +415,6 @@ class CountResource(Resource):
             fs_profile = result.get('few_shot_profile')
 
             try:
-                # Save ONLY fields accepted by db.save_result
                 result_id = save_result(
                     db_image_path,
                     item_type,
@@ -419,18 +430,17 @@ class CountResource(Resource):
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
 
-            # Stamp computed fields
             _persist_result_fields(result_id, model_name, fs_profile, result)
 
             host = request.host_url.rstrip('/')
             image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url = _serialize_for_response(
                 host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path
             )
-            MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
-            from PIL import Image
-            with Image.open(image_path_abs) as img:
-                width, height = img.size
 
+            MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
+            from PIL import Image as _PILImage
+            with _PILImage.open(image_path_abs) as img:
+                width, height = img.size
             IMAGE_WIDTH.set(width)
             IMAGE_HEIGHT.set(height)
 
@@ -439,39 +449,33 @@ class CountResource(Resource):
             SEGMENTS_FOUND.set(result.get("segments", 0))
             DIFFERENT_OBJECT_TYPES.set(len(result.get("labels", [])))
             AVG_SEGMENT_RES.set((width * height) / max(result.get("segments", 1), 1))
-            MODELS_USED.labels(model="ResNet50").set(1)
+            MODELS_USED.labels(model="FewShotResNet").set(
+                1 if result.get("inference_mode") == "few-shot-resnet" else 0
+            )
 
             model_metrics["resnet50"]["accuracy"].append(1.0 if result["count"] > 0 else 0.0)
             model_metrics["resnet50"]["precision"].append(result.get("count_confidence", 0.0))
             model_metrics["resnet50"]["recall"].append(result.get("count_confidence", 0.0))
 
-            # SAM - segmentation
-            # SAM - segmentation
             model_metrics["sam"]["accuracy"].append(1.0 if result.get("segments", 0) > 0 else 0.0)
             model_metrics["sam"]["precision"].append(
-            min(1.0, len(result.get("matched_segment_filenames", [])) / max(result.get("segments", 1), 1))
+                min(1.0, len(result.get("matched_segment_filenames", [])) / max(result.get("segments", 1), 1))
             )
             model_metrics["sam"]["recall"].append(
-            min(1.0, len(result.get("matched_segment_filenames", [])) / max(len(result.get("labels", [])), 1))
+                min(1.0, len(result.get("matched_segment_filenames", [])) / max(len(result.get("labels", [])), 1))
             )
 
-
-            # Zero-shot classifier
             model_metrics["zero_shot"]["accuracy"].append(1.0 if result.get("count", 0) > 0 else 0.0)
             model_metrics["zero_shot"]["precision"].append(result.get("count_confidence", 0.0))
             model_metrics["zero_shot"]["recall"].append(result.get("count_confidence", 0.0))
 
-            # === Compute average metrics ===
             averages = compute_average_metrics()
-
-            # === Update Prometheus Gauges ===
             ACCURACY.set(averages["accuracy"])
             PRECISION.set(averages["precision"])
             RECALL.set(averages["recall"])
 
             latency = time.time() - start_time
             OVERALL_LATENCY.observe(latency)
-
 
             return {
                 'result_id': str(result_id),
@@ -480,19 +484,20 @@ class CountResource(Resource):
                 'labels': result['labels'],
                 'segments': result['segments'],
                 'segment_sources': result.get('segment_sources'),
+                'inference_mode': result.get('inference_mode'),
                 'model_name': model_name,
                 'few_shot_profile': fs_profile,
                 'image_url': image_url,
                 'segmentation_url': segmentation_url,
                 'matched_segment_urls': matched_segment_urls,
                 'matched_segments': matched_segments,
-                'matched_segments_merged_url': merged_matches_url
+                'matched_segments_merged_url': merged_matches_url,
+                'fs_debug': result.get('fs_debug')
             }, 200
         except Exception as e:
             import traceback
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
-
 
 # -----------------------
 # Correction endpoint
@@ -521,17 +526,16 @@ class CorrectResource(Resource):
         except Exception as e:
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
-# routers.py (add inside count_ns or a new namespace)
+# -----------------------
+# Auto test generator (single route)
+# -----------------------
 from flask import jsonify
 from auto_test_gen import run_batch_tests
 
 @count_ns.route('/auto_generate')
 class AutoGenerateResource(Resource):
     def get(self):
-        """
-        Automatically generate multiple images with random objects,
-        run count_objects on each, save results in DB, and return them.
-        """
+        """Automatically generate images, run count_objects, save results, and return them."""
         try:
             user_id = request.args.get("user_id")
             host_url = request.host_url
@@ -542,25 +546,9 @@ class AutoGenerateResource(Resource):
             traceback.print_exc()
             return {"error": str(e)}, 500
 
-
-@count_ns.route('/auto_generate')
-class AutoGenerateResource(Resource):
-    def get(self):
-        """
-        Automatically generate multiple images with random objects,
-        run count_objects on each, save results in DB, and return them.
-        """
-        try:
-            user_id = request.args.get("user_id")
-            host_url = request.host_url
-            results = run_batch_tests(num_tests=5, max_objects=5, user_id=user_id, host_url=host_url)
-            return jsonify({"results": results})
-        except Exception as e:
-            import traceback
-            traceback.print_exc()
-            return {"error": str(e)}, 500
-
-
+# -----------------------
+# Prometheus
+# -----------------------
 @app.route("/metrics")
 def metrics():
     return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
@@ -641,35 +629,22 @@ class PreviousResultsResource(Resource):
         payload = [transform(r) for r in results]
         return {'results': payload}, 200
 
-
 # -----------------------
-# Few-shot endpoints
+# Few-shot endpoints (ENCODER/CLIP REMOVED)
 # -----------------------
-create_parser = fewshot_ns.parser()
-create_parser.add_argument('name', type=str, required=True, help='Profile name')
-create_parser.add_argument('encoder', type=str, required=False, default='clip', help='Encoder name (clip)')
-create_parser.add_argument('temperature', type=float, required=False, default=20.0)
-create_parser.add_argument('threshold', type=float, required=False, default=0.25)
-
 @fewshot_ns.route('/create')
 class FewShotCreate(Resource):
     @fewshot_ns.expect(create_parser)
     def post(self):
         args = create_parser.parse_args()
-        fs_mgr.create_profile(
-            args['name'],
-            encoder=args['encoder'],
-            temperature=args['temperature'],
-            threshold=args['threshold']
-        )
-        return {'created': True, 'profile': args['name']}, 201
-
-
-multi_add_parser = fewshot_ns.parser()
-multi_add_parser.add_argument('name',  type=str, required=True, location='form', help='Profile name')
-multi_add_parser.add_argument('label', type=str, required=True, location='form', help='Class label')
-multi_add_parser.add_argument('image',  location='files', type=FileStorage, required=False, help='One exemplar image (repeatable)')
-multi_add_parser.add_argument('images', location='files', type=FileStorage, required=False, action='append', help='Multiple exemplar images')
+        name = args['name']
+        # call with minimal args; if the manager requires old args, fall back with safe defaults
+        try:
+            fs_mgr.create_profile(name)
+        except TypeError:
+            # Backward-compat for older FewShotManager signature
+            fs_mgr.create_profile(name, encoder='resnet50', temperature=0.0, threshold=0.0)
+        return {'created': True, 'profile': name}, 201
 
 @fewshot_ns.route('/add_exemplar')
 class FewShotAddOneOrMany(Resource):
@@ -702,21 +677,15 @@ class FewShotAddOneOrMany(Resource):
             saved_names.append(unique_name)
 
         ok = fs_mgr.add_exemplars(name, label, saved_paths)
-        return {
-            'ok': bool(ok),
-            'profile': name,
-            'label': label,
-            'num_added': len(saved_paths),
-            'saved': saved_names
-        }, 200
+        return {'ok': bool(ok), 'profile': name, 'label': label, 'num_added': len(saved_paths), 'saved': saved_names}, 200
 
-# Alias route expected by tests: '/FewShot/add_exemplars'
+# Backward-compat alias
 @fewshot_ns.route('/add_exemplars')
 class FewShotAddExemplars(Resource):
     @fewshot_ns.expect(multi_add_parser)
     @fewshot_ns.doc(consumes=['multipart/form-data'])
     def post(self):
-        # Delegate to the same logic as FewShotAddOneOrMany
+        # same logic as /add_exemplar
         name  = request.form.get('name')
         label = request.form.get('label')
         if not name or not label:
@@ -743,23 +712,45 @@ class FewShotAddExemplars(Resource):
             saved_names.append(unique_name)
 
         ok = fs_mgr.add_exemplars(name, label, saved_paths)
-        return {
-            'ok': bool(ok),
-            'profile': name,
-            'label': label,
-            'num_added': len(saved_paths),
-            'saved': saved_names
-        }, 200
+        return {'ok': bool(ok), 'profile': name, 'label': label, 'num_added': len(saved_paths), 'saved': saved_names}, 200
+
+@fewshot_ns.route('/train_resnet')
+class FewShotTrainResNet(Resource):
+    @fewshot_ns.expect(train_parser)
+    def post(self):
+        try:
+            args = train_parser.parse_args()
+            name = (args.get('name') or '').strip()
+            if not name:
+                return {'error': "Missing 'name' parameter"}, 400
+
+            def _tobool(v: str) -> bool:
+                return str(v).lower() in ("1", "true", "yes", "y", "on")
+
+            payload = fs_mgr.train_resnet(
+                name=name,
+                epochs=int(args.get('epochs') or 10),
+                lr=float(args.get('lr') or 1e-3),
+                batch_size=int(args.get('batch_size') or 16),
+                weight_decay=float(args.get('weight_decay') or 1e-4),
+                unfreeze_last_block=_tobool(args.get('unfreeze_last_block', "false")),
+            )
+            return {"ok": True, **payload}, 200
+
+        except Exception as e:
+            # Make 500s actionable:
+            import traceback
+            traceback.print_exc()
+            return {
+                "ok": False,
+                "error": str(e)
+            }, 400
 
 
 @fewshot_ns.route('/list')
 class FewShotList(Resource):
     def get(self):
         return {'profiles': fs_mgr.list_profiles()}, 200
-
-
-del_parser = fewshot_ns.parser()
-del_parser.add_argument('name', type=str, required=True, help='Profile name to delete')
 
 @fewshot_ns.route('/delete')
 class FewShotDelete(Resource):
@@ -769,11 +760,6 @@ class FewShotDelete(Resource):
         fs_mgr.delete_profile(args['name'])
         return {'deleted': args['name']}, 200
 
-
-# ---------- NEW: read-only exemplars endpoint ----------
-ex_parser = fewshot_ns.parser()
-ex_parser.add_argument("profile", type=str, required=True, help="Few-shot profile name")
-
 def _as_upload_url(abs_path: str) -> str | None:
     """Convert an absolute path under UPLOAD_FOLDER into '/uploads/relpath'."""
     try:
@@ -782,7 +768,6 @@ def _as_upload_url(abs_path: str) -> str | None:
         return None
     if rel.startswith(".."):
         return None
-    # Avoid backslashes in URL. Precompute to avoid backslash inside f-string expression (Python parser quirk)
     rel_url = rel.replace("\\", "/")
     return f"/uploads/{rel_url}"
 

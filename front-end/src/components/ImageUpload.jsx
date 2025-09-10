@@ -60,10 +60,13 @@ const ImageUpload = ({ setResult }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!files.length || !itemType) {
-      enqueueSnackbar("Please select at least one image and item type", { variant: "warning" });
+    // allow itemType to be empty if advanced few-shot is enabled
+    const runningFewShot = useAdvanced && typeof selectedProfile === "string" && selectedProfile.trim();
+    if (!files.length || (!runningFewShot && !itemType)) {
+      enqueueSnackbar(runningFewShot ? "Please select at least one image" : "Please select an item type or enable Few-shot", { variant: "warning" });
       return;
     }
+
 
     const advancedOpts = useAdvanced
       ? {
@@ -227,7 +230,7 @@ const ImageUpload = ({ setResult }) => {
               onChange={(e, newValue) => setItemType(newValue || "")}
               ListboxProps={{ style: { maxHeight: 140, overflowY: "auto", marginTop: 10 } }}
               renderInput={(params) => (
-                <TextField {...params} label="Select Item Type" placeholder="Choose one..." required />
+                <TextField {...params} label="Select Item Type" placeholder="Choose one..."  />
               )}
             />
 
@@ -332,6 +335,22 @@ const ImageUpload = ({ setResult }) => {
                     </Grid>
                   </Grid>
                 </Grid>
+
+                {useAdvanced && selectedProfile && (
+                  <Box
+                    sx={{
+                      mt: 1.5,
+                      p: 1,
+                      borderRadius: 1.5,
+                      bgcolor: "#e3f2fd",
+                      color: "#0d47a1",
+                      fontSize: 13,
+                      fontWeight: 700,
+                    }}
+                  >
+                    Few-shot enabled — you can leave "Item Type" empty. The model will classify segments using profile "{selectedProfile}".
+                  </Box>
+                )}
               </AccordionDetails>
             </Accordion>
 
