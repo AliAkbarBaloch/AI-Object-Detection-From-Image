@@ -1,4 +1,3 @@
-
 import { useState } from "react";
 import ImageUpload from "../components/ImageUpload";
 import DetectionResult from "../components/DetectionResult";
@@ -46,7 +45,7 @@ const Home = () => {
       </Box>
       {/* Detection Result Section */}
       {result && (
-  <Box sx={{ width: "100%", maxWidth: { xs: 360, sm: 500, md: 600 }, mx: "auto", mb: 2 }}>
+        <Box sx={{ width: "100%", maxWidth: { xs: 360, sm: 500, md: 600 }, mx: "auto", mb: 2 }}>
           <DetectionResult result={result} />
         </Box>
       )}

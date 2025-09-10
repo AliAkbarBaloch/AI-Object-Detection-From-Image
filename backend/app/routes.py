@@ -1,28 +1,58 @@
-from app import app  # import app, not api
-from flask import request
-from flask_restx import Resource, fields
+# routers.py
+import os
+import uuid
+from app import app
+from flask import request, jsonify, send_from_directory
+from flask_restx import Resource, fields, Namespace
 from werkzeug.exceptions import BadRequest
 from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 import time
-
 # Access Api via app.api
 api = app.api
 
 from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
-import os
-from flask_restx import Namespace
+
+api = app.api
 
 count_ns = Namespace("Counting", path="/Counting", description="Endpoints for counting objects in images")
 correct_ns = Namespace("Correction", path="/Correction", description="Endpoints for correcting object counts")
 auth_ns = Namespace("Auth", path="/Auth", description="User authentication and history endpoints")
-
+fewshot_ns = Namespace("FewShot", path="/FewShot", description="Manage few-shot profiles")
 
 api.add_namespace(count_ns)
 api.add_namespace(correct_ns)
 api.add_namespace(auth_ns)
+api.add_namespace(fewshot_ns)
+
+UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
+os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
 
+@app.route('/uploads/<filename>')
+def uploaded_file(filename):
+    return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
+
+
+from models.model import count_objects
+from models.db import (
+    save_result,
+    update_correction,
+    create_user,
+    verify_user,
+    get_user_by_email,
+    get_password_for_email,
+    get_results_for_user,
+    results_collection,   # <-- needed for post-insert stamping
+)
+
+from models.fewshot import FewShotManager
+fs_mgr = FewShotManager()
+
+# -----------------
+# Request parsers
+# -----------------
 
 ACCURACY = Gauge("model_accuracy", "Model accuracy")
 PRECISION = Gauge("model_precision", "Model precision")
@@ -89,16 +119,28 @@ model_metrics = {
 
 
 
-
 # Single image parser
 count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 count_parser.add_argument('image', location='files', type=FileStorage, required=True, help='Image file')
+count_parser.add_argument('mode', type=str, required=False, default='basic', help='basic or advanced')
+count_parser.add_argument('few_shot_profile', type=str, required=False, help='Few-shot profile name')
+count_parser.add_argument('points_per_side', type=int, required=False)
+count_parser.add_argument('pred_iou_thresh', type=float, required=False)
+count_parser.add_argument('stability_score_thresh', type=float, required=False)
+count_parser.add_argument('min_mask_region_area', type=int, required=False)
+count_parser.add_argument('max_masks', type=int, required=False)
 
-# Batch image parser
 batch_count_parser = count_ns.parser()
 batch_count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 batch_count_parser.add_argument('images', location='files', type=FileStorage, required=True, action='append', help='Image files')
+batch_count_parser.add_argument('mode', type=str, required=False, default='basic')
+batch_count_parser.add_argument('few_shot_profile', type=str, required=False)
+batch_count_parser.add_argument('points_per_side', type=int, required=False)
+batch_count_parser.add_argument('pred_iou_thresh', type=float, required=False)
+batch_count_parser.add_argument('stability_score_thresh', type=float, required=False)
+batch_count_parser.add_argument('min_mask_region_area', type=int, required=False)
+batch_count_parser.add_argument('max_masks', type=int, required=False)
 
 def compute_average_metrics():
     """Calculate average accuracy, precision, and recall across all models."""
@@ -116,6 +158,60 @@ def compute_average_metrics():
         avg[metric] = round(total_sum / total_count, 4) if total_count > 0 else 0
     return avg
 
+# ---------------
+# Helpers
+# ---------------
+ALLOWED_EXTS = ('.png', '.jpg', '.jpeg', '.bmp', '.gif')
+
+def _unique_filename(original_name: str) -> str:
+    base = secure_filename(original_name or 'upload')
+    name, ext = os.path.splitext(base)
+    suffix = uuid.uuid4().hex[:8]
+    return f"{name}_{suffix}{ext or ''}"
+
+def _persist_result_fields(result_id, model_name, fs_profile, result_dict):
+    """Add computed fields to the result doc (post-insert) for history filtering."""
+    try:
+        if results_collection is not None:
+            results_collection.update_one(
+                {'_id': result_id},
+                {'$set': {
+                    'result_id': str(result_id),
+                    'model_name': model_name,
+                    'few_shot_profile': fs_profile,
+                    'labels': result_dict.get('labels'),
+                    'segments': result_dict.get('segments'),
+                    'segment_sources': result_dict.get('segment_sources'),
+                    'count': result_dict.get('count'),
+                    'count_confidence': result_dict.get('count_confidence'),
+                }}
+            )
+    except Exception:
+        # best-effort (insert already succeeded)
+        pass
+
+def _serialize_for_response(host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path):
+    image_url = f"{host}/uploads/{filename}"
+    segmentation_url = f"{host}/uploads/{seg_filename}" if seg_filename else None
+    matched_segment_urls = [f"{host}/{p}" for p in (matched_segment_image_paths or [])]
+    matched_segments = [
+        {
+            'url': f"{host}/uploads/{m.get('filename')}",
+            'label': m.get('label'),
+            'predicted_class': m.get('predicted_class'),
+            'label_conf': m.get('label_conf'),
+            'class_conf': m.get('class_conf'),
+            'source': m.get('source'),
+            'path': f"uploads/{m.get('filename')}"
+        }
+        for m in (matched_segments_meta or [])
+    ]
+    merged_matches_url = f"{host}/{merged_matches_path}" if merged_matches_path else None
+    return image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url
+
+# -------------------------
+# Counting: Batch endpoint
+# -------------------------
 @count_ns.route('/batch_count')
 class BatchCountResource(Resource):
     @count_ns.expect(batch_count_parser)
@@ -126,30 +222,52 @@ class BatchCountResource(Resource):
                 args = batch_count_parser.parse_args()
             except BadRequest as e:
                 return {'error': 'Input payload validation failed', 'message': str(e)}, 400
+
             item_type = args.get('item_type')
-            # For batch, getlist is needed
             image_files = request.files.getlist('images')
             user_id = request.form.get("user_id")
+
+            sam_params = {
+                'points_per_side': args.get('points_per_side'),
+                'pred_iou_thresh': args.get('pred_iou_thresh'),
+                'stability_score_thresh': args.get('stability_score_thresh'),
+                'min_mask_region_area': args.get('min_mask_region_area'),
+                'max_masks': args.get('max_masks'),
+            }
+            mode = args.get('mode') or 'basic'
+            few_shot_profile = args.get('few_shot_profile')
+
             if not item_type or not image_files:
                 return {'error': 'Missing item_type or images'}, 400
+
             results = []
             for image_file in image_files:
                 if not hasattr(image_file, 'filename') or not image_file.filename:
                     continue
-                if not image_file.filename.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".gif")):
+                if not image_file.filename.lower().endswith(ALLOWED_EXTS):
                     continue
-                filename = secure_filename(image_file.filename)
+
+                filename = _unique_filename(image_file.filename)
                 image_path_abs = os.path.join(app.config['UPLOAD_FOLDER'], filename)
                 try:
                     image_file.save(image_path_abs)
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Failed to save image: {str(e)}'})
                     continue
+
                 try:
-                    result = count_objects(image_path_abs, item_type)
+                    result = count_objects(
+                        image_path_abs,
+                        item_type,
+                        mode=mode,
+                        sam_params=sam_params,
+                        few_shot_profile=few_shot_profile
+                    )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Model error: {str(e)}'})
                     continue
+
+                # for DB
                 db_image_path = f"uploads/{filename}"
                 seg_filename = result.get('segmentation_filename')
                 seg_image_path = f"uploads/{seg_filename}" if seg_filename else None
@@ -158,26 +276,36 @@ class BatchCountResource(Resource):
                 matched_segments_meta = result.get('matched_segments') or []
                 merged_matches_filename = result.get('matched_segments_merged_filename')
                 merged_matches_path = f"uploads/{merged_matches_filename}" if merged_matches_filename else None
+
+                model_name = result.get('inference_mode') or ('few-shot' if few_shot_profile else 'zero-shot')
+                fs_profile = result.get('few_shot_profile')
+
                 try:
-                    result_id = save_result(db_image_path, item_type, result['count'], "", user_id, segmentation_image_path=seg_image_path, matched_segment_image_paths=matched_segment_image_paths, matched_segments=matched_segments_meta, matched_segments_merged_path=merged_matches_path, count_confidence=result.get('count_confidence'))
+                    # Save ONLY fields accepted by db.save_result
+                    result_id = save_result(
+                        db_image_path,
+                        item_type,
+                        result['count'],
+                        "",
+                        user_id,
+                        segmentation_image_path=seg_image_path,
+                        matched_segment_image_paths=matched_segment_image_paths,
+                        matched_segments=matched_segments_meta,
+                        matched_segments_merged_path=merged_matches_path,
+                        count_confidence=result.get('count_confidence'),
+                    )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Database error: {str(e)}'})
                     continue
-                image_url = request.host_url.rstrip('/') + f"/uploads/{filename}"
-                segmentation_url = request.host_url.rstrip('/') + f"/uploads/{seg_filename}" if seg_filename else None
-                matched_segment_urls = [request.host_url.rstrip('/') + f"/{p}" for p in matched_segment_image_paths]
-                matched_segments = [
-                    {
-                        'url': request.host_url.rstrip('/') + f"/uploads/{m.get('filename')}",
-                        'label': m.get('label'),
-                        'predicted_class': m.get('predicted_class'),
-                        'label_conf': m.get('label_conf'),
-                        'class_conf': m.get('class_conf'),
-                        'path': f"uploads/{m.get('filename')}"
-                    }
-                    for m in matched_segments_meta
-                ]
-                merged_matches_url = request.host_url.rstrip('/') + f"/{merged_matches_path}" if merged_matches_path else None
+
+                # Stamp computed fields (model_name, few_shot_profile, labels, etc.)
+                _persist_result_fields(result_id, model_name, fs_profile, result)
+
+                host = request.host_url.rstrip('/')
+                image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url = _serialize_for_response(
+                    host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path
+                )
+
                 results.append({
                     'filename': filename,
                     'result_id': str(result_id),
@@ -185,47 +313,26 @@ class BatchCountResource(Resource):
                     'count_confidence': result.get('count_confidence'),
                     'labels': result['labels'],
                     'segments': result['segments'],
+                    'segment_sources': result.get('segment_sources'),
+                    'model_name': model_name,
+                    'few_shot_profile': fs_profile,
                     'image_url': image_url,
                     'segmentation_url': segmentation_url,
                     'matched_segment_urls': matched_segment_urls,
                     'matched_segments': matched_segments,
                     'matched_segments_merged_url': merged_matches_url
                 })
+
             return {'results': results}, 200
         except Exception as e:
             import traceback
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
-correct_model = correct_ns.model('Correct', {
-    'result_id': fields.String(required=True, description='ID of the result to correct'),
-    'correct_count': fields.Integer(required=True, description='Corrected count'),
-})
 
-# UPLOAD_FOLDER = 'uploads'
-# os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-from flask import Flask, send_from_directory
-import os
-UPLOAD_FOLDER = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
-
-@app.route('/uploads/<filename>')
-def uploaded_file(filename):
-    return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
-
-from models.model import count_objects
-from models.db import (
-    save_result,
-    update_correction,
-    create_user,
-    verify_user,
-    get_user_by_email,
-    get_password_for_email,
-    get_results_for_user,
-    results_collection,
-)
-
+# -------------------------
+# Counting: Single endpoint
+# -------------------------
 @count_ns.route('/count')
 class CountResource(Resource):
     @count_ns.expect(count_parser)
@@ -237,34 +344,52 @@ class CountResource(Resource):
                 args = count_parser.parse_args()
             except BadRequest as e:
                 return {'error': 'Input payload validation failed', 'message': str(e)}, 400
+
             item_type = args.get('item_type')
             image_file = args.get('image')
             user_id = request.form.get("user_id")
+
+            sam_params = {
+                'points_per_side': args.get('points_per_side'),
+                'pred_iou_thresh': args.get('pred_iou_thresh'),
+                'stability_score_thresh': args.get('stability_score_thresh'),
+                'min_mask_region_area': args.get('min_mask_region_area'),
+                'max_masks': args.get('max_masks'),
+            }
+            mode = args.get('mode') or 'basic'
+            few_shot_profile = args.get('few_shot_profile')
+
             if not item_type:
                 return {'error': 'Missing item_type'}, 400
-            if not image_file:
+            if not image_file or not getattr(image_file, 'filename', ''):
                 return {'error': 'No image uploaded'}, 400
-            if not hasattr(image_file, 'filename') or not image_file.filename:
-                return {'error': 'No image uploaded'}, 400
-            if not image_file.filename.lower().endswith(('.png', '.jpg', '.jpeg', '.bmp', '.gif')):
+            if not image_file.filename.lower().endswith(ALLOWED_EXTS):
                 return {'error': 'Invalid file type'}, 400
-            filename = secure_filename(image_file.filename)
-            # Use absolute path for saving
-            UPLOAD_FOLDER_ABS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
-            os.makedirs(UPLOAD_FOLDER_ABS, exist_ok=True)
-            image_path_abs = os.path.join(UPLOAD_FOLDER_ABS, filename)
+
+            filename = _unique_filename(image_file.filename)
+            upload_dir_abs = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'uploads')
+            os.makedirs(upload_dir_abs, exist_ok=True)
+            image_path_abs = os.path.join(upload_dir_abs, filename)
+
             try:
                 image_file.save(image_path_abs)
             except Exception as e:
                 return {'error': f'Failed to save image: {str(e)}'}, 500
+
             try:
                 inference_start = time.time()
-                result = count_objects(image_path_abs, item_type)
+                result = count_objects(
+                    image_path_abs,
+                    item_type,
+                    mode=mode,
+                    sam_params=sam_params,
+                    few_shot_profile=few_shot_profile
+                )
                 inference_time = time.time() - inference_start
                 INFERENCE_TIME.labels(model="ResNet50").observe(inference_time)
             except Exception as e:
                 return {'error': f'Model error: {str(e)}'}, 500
-            # Store relative path in DB
+
             db_image_path = f"uploads/{filename}"
             seg_filename = result.get('segmentation_filename')
             seg_image_path = f"uploads/{seg_filename}" if seg_filename else None
@@ -273,32 +398,34 @@ class CountResource(Resource):
             matched_segments_meta = result.get('matched_segments') or []
             merged_matches_filename = result.get('matched_segments_merged_filename')
             merged_matches_path = f"uploads/{merged_matches_filename}" if merged_matches_filename else None
+
+            model_name = result.get('inference_mode') or ('few-shot' if few_shot_profile else 'zero-shot')
+            fs_profile = result.get('few_shot_profile')
+
             try:
-                result_id = save_result(db_image_path, item_type, result['count'],"",user_id, segmentation_image_path=seg_image_path, matched_segment_image_paths=matched_segment_image_paths, matched_segments=matched_segments_meta, matched_segments_merged_path=merged_matches_path, count_confidence=result.get('count_confidence'))
+                # Save ONLY fields accepted by db.save_result
+                result_id = save_result(
+                    db_image_path,
+                    item_type,
+                    result['count'],
+                    "",
+                    user_id,
+                    segmentation_image_path=seg_image_path,
+                    matched_segment_image_paths=matched_segment_image_paths,
+                    matched_segments=matched_segments_meta,
+                    matched_segments_merged_path=merged_matches_path,
+                    count_confidence=result.get('count_confidence'),
+                )
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
-            # Best-effort: also persist a string 'result_id' field into the same document for convenient lookups
-            try:
-                if results_collection is not None:
-                    results_collection.update_one({'_id': result_id}, {'$set': {'result_id': str(result_id)}})
-            except Exception:
-                # Don't fail the request if this auxiliary update fails
-                pass
-            image_url = request.host_url.rstrip('/') + f"/uploads/{filename}"
-            segmentation_url = request.host_url.rstrip('/') + f"/uploads/{seg_filename}" if seg_filename else None
-            matched_segment_urls = [request.host_url.rstrip('/') + f"/{p}" for p in matched_segment_image_paths]
-            matched_segments = [
-                {
-                    'url': request.host_url.rstrip('/') + f"/uploads/{m.get('filename')}",
-                    'label': m.get('label'),
-                    'predicted_class': m.get('predicted_class'),
-                    'label_conf': m.get('label_conf'),
-                    'class_conf': m.get('class_conf'),
-                    'path': f"uploads/{m.get('filename')}"
-                }
-                for m in matched_segments_meta
-            ]
-            merged_matches_url = request.host_url.rstrip('/') + f"/{merged_matches_path}" if merged_matches_path else None
+
+            # Stamp computed fields
+            _persist_result_fields(result_id, model_name, fs_profile, result)
+
+            host = request.host_url.rstrip('/')
+            image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url = _serialize_for_response(
+                host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path
+            )
             MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
             from PIL import Image
             with Image.open(image_path_abs) as img:
@@ -345,13 +472,16 @@ class CountResource(Resource):
             latency = time.time() - start_time
             OVERALL_LATENCY.observe(latency)
 
-            print("image_url:", image_url)
+
             return {
                 'result_id': str(result_id),
                 'count': result['count'],
                 'count_confidence': result.get('count_confidence'),
                 'labels': result['labels'],
                 'segments': result['segments'],
+                'segment_sources': result.get('segment_sources'),
+                'model_name': model_name,
+                'few_shot_profile': fs_profile,
                 'image_url': image_url,
                 'segmentation_url': segmentation_url,
                 'matched_segment_urls': matched_segment_urls,
@@ -363,21 +493,30 @@ class CountResource(Resource):
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
+
+# -----------------------
+# Correction endpoint
+# -----------------------
+correct_model = correct_ns.model('Correct', {
+    'result_id': fields.String(required=True, description='ID of the result to correct'),
+    'correct_count': fields.Integer(required=True, description='Corrected count'),
+})
+
 @correct_ns.route('/correct')
 class CorrectResource(Resource):
     @correct_ns.expect(correct_model)
     @correct_ns.doc(description="Submit corrected count for a previous result")
     def post(self):
         try:
-            data = request.json
+            data = request.json or {}
             result_id = data.get('result_id')
             correct_count = data.get('correct_count')
             if not result_id or correct_count is None:
                 return {'error': 'Missing result_id or correct_count'}, 400
             try:
                 update_correction(result_id, correct_count)
-            except Exception as e:
-                return {'error': f'Database error: {str(e)}'}, 500
+            except Exception:
+                return {'error': 'Database error: failed to save correction'}, 500
             return {'message': 'Correction saved'}, 200
         except Exception as e:
             return {'error': f'Unexpected error: {str(e)}'}, 500
@@ -404,9 +543,6 @@ class AutoGenerateResource(Resource):
             return {"error": str(e)}, 500
 
 
-from flask import jsonify
-from auto_test_gen import run_batch_tests
-
 @count_ns.route('/auto_generate')
 class AutoGenerateResource(Resource):
     def get(self):
@@ -425,16 +561,13 @@ class AutoGenerateResource(Resource):
             return {"error": str(e)}, 500
 
 
-
-
 @app.route("/metrics")
 def metrics():
     return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
 
 # -----------------------
-# Auth and user endpoints
+# Auth & user endpoints
 # -----------------------
-
 register_model = auth_ns.model('Register', {
     'email': fields.String(required=True, description='User email'),
     'password': fields.String(required=True, description='User password'),
@@ -449,7 +582,6 @@ forgot_model = auth_ns.model('ForgotPassword', {
     'email': fields.String(required=True, description='User email'),
 })
 
-
 @auth_ns.route('/register')
 class RegisterResource(Resource):
     @auth_ns.expect(register_model)
@@ -459,14 +591,12 @@ class RegisterResource(Resource):
         password = data.get('password')
         if not email or not password:
             return {'error': 'email and password are required'}, 400
-        # If user exists, instruct to login
         if get_user_by_email(email):
             return {'message': 'User already exists. Please login.'}, 200
         uid = create_user(email, password)
         if uid is None:
             return {'message': 'User already exists. Please login.'}, 200
         return {'message': 'Registered successfully', 'user_id': str(uid)}, 201
-
 
 @auth_ns.route('/login')
 class LoginResource(Resource):
@@ -482,7 +612,6 @@ class LoginResource(Resource):
             return {'error': 'Invalid credentials'}, 401
         return {'message': 'Login successful', 'user_id': str(user.get('_id')), 'email': user.get('email')}, 200
 
-
 @auth_ns.route('/forgot-password')
 class ForgotPasswordResource(Resource):
     @auth_ns.expect(forgot_model)
@@ -494,9 +623,7 @@ class ForgotPasswordResource(Resource):
         password = get_password_for_email(email)
         if password is None:
             return {'error': 'Email not found'}, 404
-        # As per requirement, return plaintext password
         return {'email': email, 'password': password}, 200
-
 
 @auth_ns.route('/previous-results')
 class PreviousResultsResource(Resource):
@@ -506,7 +633,6 @@ class PreviousResultsResource(Resource):
         if not user_id:
             return {'error': 'user_id is required'}, 400
         results = get_results_for_user(user_id)
-        # Convert ObjectIds to strings
         def transform(doc):
             doc = dict(doc)
             if '_id' in doc:
@@ -514,3 +640,124 @@ class PreviousResultsResource(Resource):
             return doc
         payload = [transform(r) for r in results]
         return {'results': payload}, 200
+
+
+# -----------------------
+# Few-shot endpoints
+# -----------------------
+create_parser = fewshot_ns.parser()
+create_parser.add_argument('name', type=str, required=True, help='Profile name')
+create_parser.add_argument('encoder', type=str, required=False, default='clip', help='Encoder name (clip)')
+create_parser.add_argument('temperature', type=float, required=False, default=20.0)
+create_parser.add_argument('threshold', type=float, required=False, default=0.25)
+
+@fewshot_ns.route('/create')
+class FewShotCreate(Resource):
+    @fewshot_ns.expect(create_parser)
+    def post(self):
+        args = create_parser.parse_args()
+        fs_mgr.create_profile(
+            args['name'],
+            encoder=args['encoder'],
+            temperature=args['temperature'],
+            threshold=args['threshold']
+        )
+        return {'created': True, 'profile': args['name']}, 201
+
+
+multi_add_parser = fewshot_ns.parser()
+multi_add_parser.add_argument('name',  type=str, required=True, location='form', help='Profile name')
+multi_add_parser.add_argument('label', type=str, required=True, location='form', help='Class label')
+multi_add_parser.add_argument('image',  location='files', type=FileStorage, required=False, help='One exemplar image (repeatable)')
+multi_add_parser.add_argument('images', location='files', type=FileStorage, required=False, action='append', help='Multiple exemplar images')
+
+@fewshot_ns.route('/add_exemplar')
+class FewShotAddOneOrMany(Resource):
+    @fewshot_ns.expect(multi_add_parser)
+    @fewshot_ns.doc(consumes=['multipart/form-data'])
+    def post(self):
+        name  = request.form.get('name')
+        label = request.form.get('label')
+        if not name or not label:
+            return {'errors': {'fields': 'name and label are required'}}, 400
+
+        files = []
+        files += [f for f in request.files.getlist('image')  if f and getattr(f, 'filename', None)]
+        files += [f for f in request.files.getlist('images') if f and getattr(f, 'filename', None)]
+        files += [f for f in request.files.getlist('images[]') if f and getattr(f, 'filename', None)]
+
+        if not files:
+            return {'errors': {'images': 'No files received. Use "image" (repeatable) or "images".'}}, 400
+
+        os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+
+        saved_paths, saved_names = [], []
+        for f in files:
+            if not f.filename.lower().endswith(ALLOWED_EXTS):
+                return {'errors': {'images': f'Unsupported or empty file: {f.filename}'}}, 400
+            unique_name = _unique_filename(f.filename)
+            dst = os.path.join(app.config['UPLOAD_FOLDER'], unique_name)
+            f.save(dst)
+            saved_paths.append(dst)
+            saved_names.append(unique_name)
+
+        ok = fs_mgr.add_exemplars(name, label, saved_paths)
+        return {
+            'ok': bool(ok),
+            'profile': name,
+            'label': label,
+            'num_added': len(saved_paths),
+            'saved': saved_names
+        }, 200
+
+
+@fewshot_ns.route('/list')
+class FewShotList(Resource):
+    def get(self):
+        return {'profiles': fs_mgr.list_profiles()}, 200
+
+
+del_parser = fewshot_ns.parser()
+del_parser.add_argument('name', type=str, required=True, help='Profile name to delete')
+
+@fewshot_ns.route('/delete')
+class FewShotDelete(Resource):
+    @fewshot_ns.expect(del_parser)
+    def post(self):
+        args = del_parser.parse_args()
+        fs_mgr.delete_profile(args['name'])
+        return {'deleted': args['name']}, 200
+
+
+# ---------- NEW: read-only exemplars endpoint ----------
+ex_parser = fewshot_ns.parser()
+ex_parser.add_argument("profile", type=str, required=True, help="Few-shot profile name")
+
+def _as_upload_url(abs_path: str) -> str | None:
+    """Convert an absolute path under UPLOAD_FOLDER into '/uploads/relpath'."""
+    try:
+        rel = os.path.relpath(os.path.abspath(abs_path), start=UPLOAD_FOLDER)
+    except ValueError:
+        return None
+    if rel.startswith(".."):
+        return None
+    return f"/uploads/{rel.replace('\\', '/')}"
+
+@fewshot_ns.route("/exemplars")
+class FewShotExemplars(Resource):
+    @fewshot_ns.expect(ex_parser)
+    def get(self):
+        args = ex_parser.parse_args()
+        name = (args.get("profile") or "").strip()
+        if not name:
+            return {"error": "Missing 'profile' query param"}, 400
+
+        mapping = fs_mgr.get_exemplar_map(name) or {}
+        items = []
+        host = request.host_url.rstrip("/")
+        for label, paths in mapping.items():
+            for p in paths:
+                url_path = _as_upload_url(p)
+                if url_path:
+                    items.append({"label": label, "url": f"{host}{url_path}"})
+        return {"profile": name, "exemplars": items}, 200

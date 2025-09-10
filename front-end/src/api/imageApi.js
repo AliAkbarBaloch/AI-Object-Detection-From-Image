@@ -1,103 +1,126 @@
-
 import api from "./axiosConfig";
 
+// ---------- Few-shot profile APIs ----------
+export const createFewShotProfile = async ({ name, encoder = "clip", temperature = 20.0, threshold = 0.25 }) => {
+  const form = new FormData();
+  form.append("name", name);
+  form.append("encoder", encoder);
+  form.append("temperature", String(temperature));
+  form.append("threshold", String(threshold));
+  const { data } = await api.post("/FewShot/create", form);
+  return data;
+};
+
+export const listFewShotProfiles = async () => {
+  const { data } = await api.get("/FewShot/list");
+  return data?.profiles || [];
+};
+
+export const deleteFewShotProfile = async (name) => {
+  const form = new FormData();
+  form.append("name", name);
+  const { data } = await api.post("/FewShot/delete", form);
+  return data;
+};
+
+export const addFewShotExemplars = async ({ name, label, files }) => {
+  const form = new FormData();
+  form.append("name", name);
+  form.append("label", label);
+  (files || []).forEach((f) => form.append("images", f));
+  const { data } = await api.post("/FewShot/add_exemplars", form, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return data;
+};
+
+// ---------- Counting APIs ----------
+// Advanced options helper: append only if defined
+const appendAdvancedParams = (formData, opts = {}) => {
+  const {
+    mode, // "basic" | "advanced"
+    few_shot_profile,
+    points_per_side,
+    pred_iou_thresh,
+    stability_score_thresh,
+    min_mask_region_area,
+    max_masks,
+  } = opts || {};
+
+  if (mode) formData.append("mode", mode);
+  if (few_shot_profile) formData.append("few_shot_profile", few_shot_profile);
+  if (points_per_side !== undefined && points_per_side !== null) formData.append("points_per_side", String(points_per_side));
+  if (pred_iou_thresh !== undefined && pred_iou_thresh !== null) formData.append("pred_iou_thresh", String(pred_iou_thresh));
+  if (stability_score_thresh !== undefined && stability_score_thresh !== null) formData.append("stability_score_thresh", String(stability_score_thresh));
+  if (min_mask_region_area !== undefined && min_mask_region_area !== null) formData.append("min_mask_region_area", String(min_mask_region_area));
+  if (max_masks !== undefined && max_masks !== null) formData.append("max_masks", String(max_masks));
+};
+
 // Batch upload for multiple images
-export const uploadImagesBatch = async (files, itemType) => {
+export const uploadImagesBatch = async (files, itemType, advancedOpts = {}) => {
   const user_id = localStorage.getItem("user_id");
   if (!user_id) {
     throw new Error("User is not logged in");
   }
   const formData = new FormData();
-  for (let file of files) {
-    formData.append("images", file);
-  }
+  for (let file of files) formData.append("images", file);
   formData.append("item_type", itemType);
   formData.append("user_id", user_id);
+  appendAdvancedParams(formData, advancedOpts);
+
   const { data } = await api.post("Counting/batch_count", formData, {
     headers: { "Content-Type": "multipart/form-data" },
-    method: "POST",
-    body: formData,
   });
   return data;
 };
 
-export const uploadImage = async (file, itemType) => {
+export const uploadImage = async (file, itemType, advancedOpts = {}) => {
   const user_id = localStorage.getItem("user_id");
-
   if (!user_id) {
     throw new Error("User is not logged in");
   }
   const formData = new FormData();
   formData.append("image", file);
   formData.append("item_type", itemType);
-  formData.append("user_id", user_id); // ✅ Append user_id to formData
-  console.log("Uploading image with user_id:", user_id);  
+  formData.append("user_id", user_id);
+  appendAdvancedParams(formData, advancedOpts);
 
   const { data } = await api.post("Counting/count", formData, {
     headers: { "Content-Type": "multipart/form-data" },
-    method: "POST",
-    body: formData,
   });
 
   return data;
 };
 
 export const correctResult = async ({ result_id, correct_count }) => {
-  const { data } = await api.post("/Correction/correct", {
-    result_id,
-    correct_count,
-  });
+  const { data } = await api.post("/Correction/correct", { result_id, correct_count });
   return data;
 };
-
 
 export const loginUser = async (email, password) => {
   const { data } = await api.post(
     "/Auth/login",
-    {
-      email,
-      password,
-    },
-    {
-      headers: {
-        "Content-Type": "application/json",
-      },
-    }
+    { email, password },
+    { headers: { "Content-Type": "application/json" } }
   );
-
-  // ✅ Save user_id in localStorage after login
   if (data?.user_id) {
-    console.log(data.user_id);
-    
     localStorage.setItem("user_id", data.user_id);
   }
-
   return data;
 };
 
 export const registerUser = async (name, email, password) => {
-  const { data } = await api.post("/Auth/register", {
-    name,
-    email,
-    password,
-  });
+  const { data } = await api.post("/Auth/register", { name, email, password });
   return data;
 };
 
 export const getPreviousResults = async () => {
-  // ✅ Get stored user_id from localStorage
   const user_id = localStorage.getItem("user_id");
-
   if (!user_id) {
     throw new Error("User is not logged in");
   }
-
-  // ✅ Send user_id as query parameter
   const { data } = await api.get(`/Auth/previous-results?user_id=${user_id}`, {
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers: { "Content-Type": "application/json" },
   });
-
   return data;
 };
