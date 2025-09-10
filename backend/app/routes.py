@@ -710,6 +710,47 @@ class FewShotAddOneOrMany(Resource):
             'saved': saved_names
         }, 200
 
+# Alias route expected by tests: '/FewShot/add_exemplars'
+@fewshot_ns.route('/add_exemplars')
+class FewShotAddExemplars(Resource):
+    @fewshot_ns.expect(multi_add_parser)
+    @fewshot_ns.doc(consumes=['multipart/form-data'])
+    def post(self):
+        # Delegate to the same logic as FewShotAddOneOrMany
+        name  = request.form.get('name')
+        label = request.form.get('label')
+        if not name or not label:
+            return {'errors': {'fields': 'name and label are required'}}, 400
+
+        files = []
+        files += [f for f in request.files.getlist('image')  if f and getattr(f, 'filename', None)]
+        files += [f for f in request.files.getlist('images') if f and getattr(f, 'filename', None)]
+        files += [f for f in request.files.getlist('images[]') if f and getattr(f, 'filename', None)]
+
+        if not files:
+            return {'errors': {'images': 'No files received. Use "image" (repeatable) or "images".'}}, 400
+
+        os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
+
+        saved_paths, saved_names = [], []
+        for f in files:
+            if not f.filename.lower().endswith(ALLOWED_EXTS):
+                return {'errors': {'images': f'Unsupported or empty file: {f.filename}'}}, 400
+            unique_name = _unique_filename(f.filename)
+            dst = os.path.join(app.config['UPLOAD_FOLDER'], unique_name)
+            f.save(dst)
+            saved_paths.append(dst)
+            saved_names.append(unique_name)
+
+        ok = fs_mgr.add_exemplars(name, label, saved_paths)
+        return {
+            'ok': bool(ok),
+            'profile': name,
+            'label': label,
+            'num_added': len(saved_paths),
+            'saved': saved_names
+        }, 200
+
 
 @fewshot_ns.route('/list')
 class FewShotList(Resource):
@@ -741,7 +782,9 @@ def _as_upload_url(abs_path: str) -> str | None:
         return None
     if rel.startswith(".."):
         return None
-    return f"/uploads/{rel.replace('\\', '/')}"
+    # Avoid backslashes in URL. Precompute to avoid backslash inside f-string expression (Python parser quirk)
+    rel_url = rel.replace("\\", "/")
+    return f"/uploads/{rel_url}"
 
 @fewshot_ns.route("/exemplars")
 class FewShotExemplars(Resource):
