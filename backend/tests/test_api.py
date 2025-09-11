@@ -7,17 +7,21 @@ from unittest.mock import patch
 from PIL import Image
 import base64
 
+# Ensure app package is importable
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'app')))
 from models.db import client
+
 
 class APITestCase(unittest.TestCase):
 
     def setUp(self):
         self.app = app.test_client()
         self.app.testing = True
-        self.test_image_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'uploads', 'image.png'))
+        self.test_image_path = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), '..', 'uploads', 'image.png')
+        )
 
-    # ---------------- Existing tests ----------------
+    # ---------------- Existing tests (kept) ----------------
     def test_count_endpoint_no_image(self):
         data = {'item_type': 'car'}
         response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
@@ -25,6 +29,7 @@ class APITestCase(unittest.TestCase):
 
     @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
     def test_count_endpoint_success(self):
+        # Patch DB write to avoid touching Mongo in local test
         with patch('app.routes.save_result'):
             with open(self.test_image_path, 'rb') as img:
                 data = {
@@ -100,7 +105,96 @@ class APITestCase(unittest.TestCase):
         if body['results']:
             self.assertIn('error', body['results'][0])
 
-    # ---------------- New tests ----------------
+    # ---------------- New tests for Advanced & FewShot ----------------
+
+    @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
+    def test_count_endpoint_advanced_params_passthrough(self):
+        """
+        Ensure advanced params are accepted by the API and do not crash the route.
+        (Model behavior is not asserted here; just response shape and 200.)
+        """
+        with patch('app.routes.save_result'):
+            # Patch models.model.count_objects to avoid heavy inference here
+            with patch('models.model.count_objects') as mock_count:
+                mock_count.return_value = {
+                    'count': 1,
+                    'count_confidence': 0.9,
+                    'labels': ['cat'],
+                    'segments': 1,
+                    'segmentation_filename': None,
+                    'matched_segment_filenames': [],
+                    'matched_segments': [],
+                    'matched_segments_merged_filename': None
+                }
+                with open(self.test_image_path, 'rb') as img:
+                    data = {
+                        'item_type': 'cat',
+                        'image': (img, 'image.png'),
+                        'mode': 'advanced',
+                        'few_shot_profile': 'my_profile',
+                        'points_per_side': 24,
+                        'pred_iou_thresh': 0.86,
+                        'stability_score_thresh': 0.9,
+                        'min_mask_region_area': 300,
+                        'max_masks': 5
+                    }
+                    response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
+                    self.assertEqual(response.status_code, 200)
+                    body = response.get_json()
+                    self.assertIn('count', body)
+                    self.assertIn('labels', body)
+                    self.assertIn('segments', body)
+
+    def test_fewshot_create_list_delete(self):
+        """
+        Exercise FewShot profile management endpoints without triggering model downloads.
+        """
+        # Create profile
+        resp = self.app.post('/FewShot/create', data={
+            'name': 'test_profile',
+            'encoder': 'clip',
+            'temperature': 20.0,
+            'threshold': 0.25
+        })
+        self.assertIn(resp.status_code, [200, 201])
+
+        # List profiles
+        resp = self.app.get('/FewShot/list')
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertIn('profiles', data)
+        self.assertIn('test_profile', data['profiles'])
+
+        # Delete profile
+        resp = self.app.post('/FewShot/delete', data={'name': 'test_profile'})
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertEqual(data.get('deleted'), 'test_profile')
+
+    def test_fewshot_add_exemplars_with_patch(self):
+        """
+        Verify add_exemplars endpoint request flow without running encoders:
+        patch FewShotManager.add_exemplars to avoid model download/compute.
+        """
+        # Ensure profile exists
+        self.app.post('/FewShot/create', data={'name': 'ex_profile', 'encoder': 'clip'})
+
+        with patch('models.fewshot.FewShotManager.add_exemplars', return_value=True):
+            with open(self.test_image_path, 'rb') as img:
+                data = {
+                    'name': 'ex_profile',
+                    'label': 'wrench',
+                    'images': (img, 'image.png')
+                }
+                resp = self.app.post('/FewShot/add_exemplars', data=data, content_type='multipart/form-data')
+                self.assertEqual(resp.status_code, 200)
+                body = resp.get_json()
+                self.assertTrue(body.get('ok'))
+                self.assertEqual(body.get('profile'), 'ex_profile')
+                self.assertEqual(body.get('label'), 'wrench')
+                self.assertGreaterEqual(body.get('num_added', 0), 1)
+
+    # ---------------- Existing new-feature tests you had ----------------
     @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
     def test_auto_generate_endpoint(self):
         """Test the /Counting/auto_generate endpoint returns valid results"""
@@ -152,7 +246,7 @@ class APITestCase(unittest.TestCase):
             self.assertIsNotNone(expected)
             self.assertIsNotNone(detected)
             if detected == 0:
-                     print(f"Warning: Detected 0 objects for expected {expected}. Likely AI generation mismatch.")
+                print(f"Warning: Detected 0 objects for expected {expected}. Likely AI generation mismatch.")
             else:
                 max_diff = max(1, int(expected * 0.5))
                 self.assertTrue(
@@ -171,15 +265,17 @@ class APITestCase(unittest.TestCase):
         with patch('auto_test_gen.generate_image') as mock_gen:
             mock_gen.return_value = Image.new('RGB', (512, 512))
 
-            # Patch count_objects in models.model
+            # Patch count_objects in models.model; accept new signature with *args/**kwargs
             with patch('models.model.count_objects') as mock_count:
-                mock_count.side_effect = lambda path, obj_type: {
+                mock_count.side_effect = lambda path, obj_type, *args, **kwargs: {
                     'count': 2,  # detected_count
                     'segmentation_filename': None,
                     'matched_segment_filenames': [],
                     'matched_segments': [],
                     'matched_segments_merged_filename': None,
-                    'count_confidence': 1.0
+                    'count_confidence': 1.0,
+                    'labels': [obj_type],
+                    'segments': 2
                 }
 
                 # Patch random.randint to always return 2, so expected_count = detected_count
@@ -197,7 +293,36 @@ class APITestCase(unittest.TestCase):
                     self.assertEqual(r['count_confidence'], 1.0)
                     self.assertIn('image_url', r)
                     self.assertIn('filename', r)
-
+    @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
+    def test_batch_count_with_advanced_and_fewshot(self):
+        with patch('app.routes.save_result'):
+            with patch('models.model.count_objects') as mock_count:
+                mock_count.return_value = {
+                    'count': 2,
+                    'count_confidence': 0.95,
+                    'labels': ['cat', 'dog'],
+                    'segments': 5,
+                    'segmentation_filename': None,
+                    'matched_segment_filenames': [],
+                    'matched_segments': [],
+                    'matched_segments_merged_filename': None
+                }
+                with open(self.test_image_path, 'rb') as img1, open(self.test_image_path, 'rb') as img2:
+                    data = {
+                        'item_type': 'cat',
+                        'mode': 'advanced',
+                        'few_shot_profile': 'demo_profile',
+                        'images': [(img1, 'image1.png'), (img2, 'image2.png')]
+                    }
+                    response = self.app.post(
+                        '/Counting/batch_count',
+                        data=data,
+                        content_type='multipart/form-data'
+                    )
+                    self.assertEqual(response.status_code, 200)
+                    body = response.get_json()
+                    self.assertIn('results', body)
+                    self.assertGreaterEqual(len(body['results']), 2)
 
 
 if __name__ == '__main__':
