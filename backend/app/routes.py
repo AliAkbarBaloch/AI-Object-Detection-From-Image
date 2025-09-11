@@ -506,14 +506,14 @@ class CorrectResource(Resource):
         try:
             data = request.get_json() or {}
             if not data or 'result_id' not in data or 'correct_count' not in data:
-                return jsonify({"error": "Missing required fields"}), 400
+                return {"error": "Missing required fields"}, 400
             result_id = data.get('result_id')
             try:
                correct_count = int(data.get('correct_count'))
             except (TypeError, ValueError):
-              return jsonify({"error": "Invalid correct_count"}), 400
+              return {"error": "Invalid correct_count"}, 400
             if results_collection is None:
-              return jsonify({"error": "Database error"}), 500
+              return {"error": "Database error"}, 500
 
             original_result = results_collection.find_one({'result_id': result_id})
             if not original_result:
@@ -592,7 +592,7 @@ class AutoGenerateResource(Resource):
             user_id = request.args.get("user_id")
             host_url = request.host_url
             results = run_batch_tests(num_tests=5, max_objects=5, user_id=user_id, host_url=host_url)
-            return jsonify({"results": results})
+            return {"results": results}, 200 
         except Exception as e:
             import traceback
             traceback.print_exc()
