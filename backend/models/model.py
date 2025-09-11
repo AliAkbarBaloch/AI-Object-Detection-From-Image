@@ -7,13 +7,17 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from segment_anything import SamAutomaticMaskGenerator, sam_model_registry
-import os, urllib.request
+import os, urllib.request, time
 import torchvision.transforms as tf
 from transformers import AutoImageProcessor, AutoModelForImageClassification, pipeline
+from prometheus_client import Gauge
+models_metric = Gauge('models_used_pipeline', 'Models used in object detection', ['image_name', 'model_name'])
 
 TOP_N = 10
 
 def count_objects(image_path, item_type):
+    models_used = []
+    inference_times = {} 
     image = Image.open(image_path)
     height, width = image.size[1], image.size[0]
     # Derive a base name from the uploaded image for any derived outputs we save
@@ -23,7 +27,9 @@ def count_objects(image_path, item_type):
         url = "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth"
         urllib.request.urlretrieve(url, checkpoint_path)
 
+    start_time = time.time()
     sam = sam_model_registry["vit_b"](checkpoint=checkpoint_path)
+    models_used.append("SAM-vit_b")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     sam.to(device)
 
@@ -38,6 +44,7 @@ def count_objects(image_path, item_type):
     image_np = np.array(image).astype(np.float32)
     masks = mask_generator.generate(image_np)
     #masks = mask_generator.generate(np.array(image))
+    inference_times["SAM-vit_b"] = time.time() - start_time
     masks_sorted = sorted(masks, key=lambda x: x['area'], reverse=True)
 
     predicted_panoptic_map = np.zeros((height, width), dtype=np.int32)
@@ -91,8 +98,10 @@ def count_objects(image_path, item_type):
         segment[:, ~cropped_mask] = 188
         segments.append(segment)
 
+    start_time = time.time()
     image_processor = AutoImageProcessor.from_pretrained("microsoft/resnet-50")
     class_model = AutoModelForImageClassification.from_pretrained("microsoft/resnet-50")
+    models_used.append("ResNet-50")
     predicted_classes = []
     predicted_class_confs = []
     for segment in segments:
@@ -105,8 +114,11 @@ def count_objects(image_path, item_type):
         predicted_class = class_model.config.id2label[predicted_class_idx]
         predicted_classes.append(predicted_class)
         predicted_class_confs.append(class_conf)
+    inference_times["ResNet-50"] = time.time() - start_time
 
+    start_time = time.time()
     label_classifier = pipeline("zero-shot-classification", model="typeform/distilbert-base-uncased-mnli")
+    models_used.append("DistilBERT-zero-shot")
     candidate_labels = [
         "car",
         "cat",
@@ -126,6 +138,7 @@ def count_objects(image_path, item_type):
         labels.append(label)
         score = result['scores'][0] if 'scores' in result and len(result['scores']) > 0 else None
         label_confs.append(score)
+    inference_times["DistilBERT-zero-shot"] = time.time() - start_time
 
     # Save images for segments whose label matches the requested item_type
     matched_segment_filenames: list[str] = []
@@ -226,5 +239,7 @@ def count_objects(image_path, item_type):
     # Include meta (label + predicted_class) for each matched segment
     'matched_segments': matched_segments_meta,
     # Also return a single merged composite filename for easy UI display
-    'matched_segments_merged_filename': merged_matches_filename
+    'matched_segments_merged_filename': merged_matches_filename,
+    "models_used": models_used,
+    'inference_times': inference_times
     }

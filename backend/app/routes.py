@@ -312,35 +312,12 @@ class CountResource(Resource):
             SEGMENTS_FOUND.set(result.get("segments", 0))
             DIFFERENT_OBJECT_TYPES.set(len(result.get("labels", [])))
             AVG_SEGMENT_RES.set((width * height) / max(result.get("segments", 1), 1))
-            MODELS_USED.labels(model="ResNet50").set(1)
+            models_used = result.get("models_used", [])
+            for model in models_used:
+                MODELS_USED.labels(model=model).set(1)
 
-            model_metrics["resnet50"]["accuracy"].append(1.0 if result["count"] > 0 else 0.0)
-            model_metrics["resnet50"]["precision"].append(result.get("count_confidence", 0.0))
-            model_metrics["resnet50"]["recall"].append(result.get("count_confidence", 0.0))
-
-            # SAM - segmentation
-            # SAM - segmentation
-            model_metrics["sam"]["accuracy"].append(1.0 if result.get("segments", 0) > 0 else 0.0)
-            model_metrics["sam"]["precision"].append(
-            min(1.0, len(result.get("matched_segment_filenames", [])) / max(result.get("segments", 1), 1))
-            )
-            model_metrics["sam"]["recall"].append(
-            min(1.0, len(result.get("matched_segment_filenames", [])) / max(len(result.get("labels", [])), 1))
-            )
-
-
-            # Zero-shot classifier
-            model_metrics["zero_shot"]["accuracy"].append(1.0 if result.get("count", 0) > 0 else 0.0)
-            model_metrics["zero_shot"]["precision"].append(result.get("count_confidence", 0.0))
-            model_metrics["zero_shot"]["recall"].append(result.get("count_confidence", 0.0))
-
-            # === Compute average metrics ===
-            averages = compute_average_metrics()
-
-            # === Update Prometheus Gauges ===
-            ACCURACY.set(averages["accuracy"])
-            PRECISION.set(averages["precision"])
-            RECALL.set(averages["recall"])
+            for model, times in result.get("inference_times", {}).items():
+                INFERENCE_TIME.labels(model=model).observe(times)
 
             latency = time.time() - start_time
             OVERALL_LATENCY.observe(latency)
@@ -363,6 +340,15 @@ class CountResource(Resource):
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
+
+def calculate_count_metrics(predicted, actual):
+    accuracy = 1.0 - abs(predicted - actual) / max(actual, 1)
+    precision = min(predicted / max(actual, 1), 1.0)
+    recall = min(actual / max(predicted, 1), 1.0)
+    return round(accuracy, 4), round(precision, 4), round(recall, 4)
+
+
+
 @correct_ns.route('/correct')
 class CorrectResource(Resource):
     @correct_ns.expect(correct_model)
@@ -371,16 +357,72 @@ class CorrectResource(Resource):
         try:
             data = request.json
             result_id = data.get('result_id')
-            correct_count = data.get('correct_count')
+            correct_count = int(data.get('correct_count'))
             if not result_id or correct_count is None:
                 return {'error': 'Missing result_id or correct_count'}, 400
+
+            original_result = results_collection.find_one({'result_id': result_id})
+            if not original_result:
+                return {'error': 'Result not found'}, 404
+
+
+            detected_count = int(original_result.get('model_count', 0))
+            count_confidence = original_result.get('count_confidence', 0.0)
+            segments = len(original_result.get("matched_segments"))
+            matched_segment_filenames = original_result.get('matched_segment_image_paths', [])
+            labels = original_result.get('labels', [])
+
             try:
                 update_correction(result_id, correct_count)
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
-            return {'message': 'Correction saved'}, 200
+
+            # --- Compute model metrics based on correction ---
+
+
+            resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)
+            print(detected_count, correct_count)
+            model_metrics["resnet50"]["accuracy"].append(resnet_acc)
+            model_metrics["resnet50"]["precision"].append(resnet_prec)
+            model_metrics["resnet50"]["recall"].append(resnet_rec)
+
+            
+            sam_acc, sam_prec, sam_rec = calculate_count_metrics(len(matched_segment_filenames), correct_count)
+            sam_prec = min(1.0, len(matched_segment_filenames) / max(segments, 1))
+            sam_rec = min(1.0, len(matched_segment_filenames) / max(len(labels), 1))
+            model_metrics["sam"]["accuracy"].append(sam_acc)
+            model_metrics["sam"]["precision"].append(round(sam_prec, 4))
+            model_metrics["sam"]["recall"].append(round(sam_rec, 4))
+
+            # Zero-shot classifier (count-based)
+            zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)
+            model_metrics["zero_shot"]["accuracy"].append(zs_acc)
+            model_metrics["zero_shot"]["precision"].append(zs_prec)
+            model_metrics["zero_shot"]["recall"].append(zs_rec)
+            print(zs_acc,sam_acc,resnet_acc)
+            x = (zs_acc + sam_acc + resnet_acc) / 3
+
+            # Compute average metrics
+            averages = compute_average_metrics()
+
+            # Update Prometheus gauges
+            ACCURACY.set(averages["accuracy"])
+            PRECISION.set(averages["precision"])
+            RECALL.set(averages["recall"])
+
+            return {
+                'message': 'Correction saved',
+                'result_id': str(result_id),
+                'detected_count': detected_count,
+                'correct_count': correct_count,
+                'average_metrics': averages
+            }, 200
+
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
+
 
 # routers.py (add inside count_ns or a new namespace)
 from flask import jsonify
