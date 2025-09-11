@@ -506,7 +506,7 @@ class CorrectResource(Resource):
         try:
             data = request.get_json() or {}
             if not data or 'result_id' not in data or 'correct_count' not in data:
-                return {"error": "Missing required fields"}, 400
+                return {"error": "Missing result_id or correct_count"}, 400
             result_id = data.get('result_id')
             try:
                correct_count = int(data.get('correct_count'))
