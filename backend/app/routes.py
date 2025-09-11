@@ -504,11 +504,16 @@ class CorrectResource(Resource):
     @correct_ns.doc(description="Submit corrected count for a previous result")
     def post(self):
         try:
-            data = request.json or {}
+            data = request.get_json() or {}
+            if not data or 'result_id' not in data or 'correct_count' not in data:
+                return jsonify({"error": "Missing required fields"}), 400
             result_id = data.get('result_id')
-            correct_count = int(data.get('correct_count'))
-            if not result_id or correct_count is None:
-                return {'error': 'Missing result_id or correct_count'}, 400
+            try:
+               correct_count = int(data.get('correct_count'))
+            except (TypeError, ValueError):
+              return jsonify({"error": "Invalid correct_count"}), 400
+            if results_collection is None:
+              return jsonify({"error": "Database error"}), 500
 
             original_result = results_collection.find_one({'result_id': result_id})
             if not original_result:
