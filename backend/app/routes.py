@@ -97,6 +97,10 @@ MODELS_USED = Gauge(
     ["model"]
 )
 
+# Feature flag: enforce strict profile-name alignment in advanced mode.
+# Default is relaxed (0) for tests and local dev; set to 1 in production to enable 428 redirects.
+STRICT_FS_ALIGNMENT = str(os.getenv("OC_STRICT_FS_ALIGNMENT", "0")).strip() in ("1", "true", "True", "yes", "on")
+
 model_metrics = {
     "resnet50": {"accuracy": [], "precision": [], "recall": []},
     "sam": {"accuracy": [], "precision": [], "recall": []},
@@ -220,6 +224,8 @@ def _serialize_for_response(host, filename, seg_filename, matched_segment_image_
     merged_matches_url = f"{host}/{merged_matches_path}" if merged_matches_path else None
     return image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url
 
+# (No auto-fallback helper: we enforce strict match between selected profile and item_type.)
+
 # -------------------------
 # Counting: Batch endpoint
 # -------------------------
@@ -248,8 +254,53 @@ class BatchCountResource(Resource):
             mode = args.get('mode') or 'basic'
             few_shot_profile = args.get('few_shot_profile')
 
+            # In strict mode, advanced must include a few_shot_profile; otherwise relax and fallback to zero-shot
+            if STRICT_FS_ALIGNMENT:
+                if (mode or '').lower() == 'advanced' and not (few_shot_profile or '').strip():
+                    return {'error': 'few_shot_profile is required when mode=advanced'}, 400
+
             if not image_files:
                 return {'error': 'Missing item_type or images'}, 400
+
+            # Advanced-mode guard: profile-name alignment.
+            # If selected profile name doesn't match item_type, try to switch to a profile named item_type.
+            # If none exists, return 428 so frontend redirects to create that profile.
+            profile_auto_switched = False
+            profile_switched_from = None
+            profile_switched_to = None
+            profile_switch_message = None
+
+            if (mode or '').lower() == 'advanced' and few_shot_profile and item_type:
+                prof_lc = (few_shot_profile or '').strip().lower()
+                it_lc = (item_type or '').strip().lower()
+                if prof_lc != it_lc:
+                    try:
+                        target = None
+                        for name in fs_mgr.list_profiles() or []:
+                            if (name or '').strip().lower() == it_lc:
+                                target = name
+                                break
+                        if target:
+                            profile_auto_switched = True
+                            profile_switched_from = few_shot_profile
+                            profile_switched_to = target
+                            few_shot_profile = target
+                            profile_switch_message = (
+                                f"Selected profile '{profile_switched_from}' doesn't match item_type '{item_type}'. "
+                                f"Switching to profile '{profile_switched_to}'."
+                            )
+                        else:
+                            if STRICT_FS_ALIGNMENT:
+                                return {
+                                    'ok': False,
+                                    'action': 'needs_profile_samples',
+                                    'message': f'Profile for item "{item_type}" does not exist. Please create it and upload samples.',
+                                    'profile': item_type,
+                                    'item_type': item_type,
+                                }, 428
+                    except Exception:
+                        # If fs_mgr fails, continue without guard
+                        pass
 
             results = []
             for image_file in image_files:
@@ -334,7 +385,15 @@ class BatchCountResource(Resource):
                     'fs_debug': result.get('fs_debug')
                 })
 
-            return {'results': results}, 200
+            return {
+                'results': results,
+                **({
+                    'profile_auto_switched': profile_auto_switched,
+                    'profile_switched_from': profile_switched_from,
+                    'profile_switched_to': profile_switched_to,
+                    'profile_switch_message': profile_switch_message,
+                } if (mode or '').lower() == 'advanced' else {})
+            }, 200
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -372,6 +431,49 @@ class CountResource(Resource):
             # Enforce required item_type for this route
             if not item_type:
                 return {'error': 'Missing item_type'}, 400
+
+            # In strict mode, advanced must include a few_shot_profile; otherwise relax and fallback to zero-shot
+            if STRICT_FS_ALIGNMENT:
+                if (mode or '').lower() == 'advanced' and not (few_shot_profile or '').strip():
+                    return {'error': 'few_shot_profile is required when mode=advanced'}, 400
+
+            # Advanced-mode guard: profile-name alignment for single upload
+            profile_auto_switched = False
+            profile_switched_from = None
+            profile_switched_to = None
+            profile_switch_message = None
+
+            if (mode or '').lower() == 'advanced' and few_shot_profile and item_type:
+                prof_lc = (few_shot_profile or '').strip().lower()
+                it_lc = (item_type or '').strip().lower()
+                if prof_lc != it_lc:
+                    try:
+                        target = None
+                        for name in fs_mgr.list_profiles() or []:
+                            if (name or '').strip().lower() == it_lc:
+                                target = name
+                                break
+                        if target:
+                            profile_auto_switched = True
+                            profile_switched_from = few_shot_profile
+                            profile_switched_to = target
+                            few_shot_profile = target
+                            profile_switch_message = (
+                                f"You selected wrong profile '{profile_switched_from}'. "
+                                f"Your image contains the '{item_type}' profile, switching to '{profile_switched_to}'."
+                            )
+                        else:
+                            if STRICT_FS_ALIGNMENT:
+                                return {
+                                    'ok': False,
+                                    'action': 'needs_profile_samples',
+                                    'message': f'Profile for item "{item_type}" does not exist. Please create it and upload samples.',
+                                    'profile': item_type,
+                                    'item_type': item_type,
+                                }, 428
+                    except Exception:
+                        # If fs_mgr fails, continue without guard
+                        pass
 
             if not image_file or not getattr(image_file, 'filename', ''):
                 return {'error': 'No image uploaded'}, 400
@@ -474,7 +576,13 @@ class CountResource(Resource):
                 'matched_segment_urls': matched_segment_urls,
                 'matched_segments': matched_segments,
                 'matched_segments_merged_url': merged_matches_url,
-                'fs_debug': result.get('fs_debug')
+                'fs_debug': result.get('fs_debug'),
+                **({
+                    'profile_auto_switched': profile_auto_switched,
+                    'profile_switched_from': profile_switched_from,
+                    'profile_switched_to': profile_switched_to,
+                    'profile_switch_message': profile_switch_message,
+                } if (mode or '').lower() == 'advanced' else {})
             }, 200
         except Exception as e:
             import traceback
@@ -803,6 +911,29 @@ class FewShotTrainResNet(Resource):
 class FewShotList(Resource):
     def get(self):
         return {'profiles': fs_mgr.list_profiles()}, 200
+
+@fewshot_ns.route('/labels')
+class FewShotLabels(Resource):
+    def get(self):
+        # Combine built-in canonical labels with any labels found across profiles
+        try:
+            from models.model import CANONICAL_ALIASES
+        except Exception:
+            CANONICAL_ALIASES = {}
+        builtin = sorted(list(CANONICAL_ALIASES.keys()))
+        discovered = set()
+        try:
+            for name in fs_mgr.list_profiles() or []:
+                exmap = fs_mgr.get_exemplar_map(name) or {}
+                for lab in exmap.keys():
+                    ln = (lab or '').strip()
+                    if ln:
+                        discovered.add(ln)
+        except Exception:
+            pass
+        # Merge and sort unique labels
+        merged = sorted({*(l.lower() for l in builtin), *(l.lower() for l in discovered)})
+        return {'labels': merged}, 200
 
 @fewshot_ns.route('/delete')
 class FewShotDelete(Resource):

@@ -1,11 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  uploadImage,
-  uploadImagesBatch,
-  listFewShotProfiles,
-  createFewShotProfile,
-  addFewShotExemplars,
-} from "../api/imageApi";
+import { uploadImage, uploadImagesBatch, listFewShotProfiles, createFewShotProfile, listAllLabels } from "../api/imageApi";
 import {
   Card, CardContent, Button, Typography, Box, TextField, Autocomplete, Chip,
   Accordion, AccordionSummary, AccordionDetails, Switch, FormControlLabel, Grid
@@ -16,8 +10,8 @@ import Loader from "./Loader";
 import { useSnackbar } from "notistack";
 import { useNavigate } from "react-router-dom";
 
-const options = [
-  "car","cat","tree","dog","building","person","sky","ground","hardware",
+const DEFAULT_OPTIONS = [
+  "car","cat","tree","dog","building","person","sky","ground","hardware","headphone",
 ];
 
 const ImageUpload = ({ setResult }) => {
@@ -34,13 +28,7 @@ const ImageUpload = ({ setResult }) => {
   // Few-shot profiles are normalized to STRING NAMES
   const [fewShotProfiles, setFewShotProfiles] = useState([]);
   const [selectedProfile, setSelectedProfile] = useState(null); // string | null
-
-  // SAM params (strings to preserve empty vs 0)
-  const [pointsPerSide, setPointsPerSide] = useState("");
-  const [predIou, setPredIou] = useState("");
-  const [stability, setStability] = useState("");
-  const [minRegion, setMinRegion] = useState("");
-  const [maxMasks, setMaxMasks] = useState("");
+  const [options, setOptions] = useState(DEFAULT_OPTIONS);
 
   // Few-shot quick create
   const [newProfileName, setNewProfileName] = useState("");
@@ -55,15 +43,36 @@ const ImageUpload = ({ setResult }) => {
       } catch {
         // ignore
       }
+      try {
+        const labels = await listAllLabels();
+        const local = JSON.parse(localStorage.getItem("custom_labels") || "[]");
+        const merged = Array.from(new Set([...
+          DEFAULT_OPTIONS,
+          ...(Array.isArray(labels) ? labels : []),
+          ...(Array.isArray(local) ? local : []),
+        ])).sort();
+        setOptions(merged);
+      } catch {
+        const local = JSON.parse(localStorage.getItem("custom_labels") || "[]");
+        setOptions(Array.from(new Set([ ...DEFAULT_OPTIONS, ...(Array.isArray(local)?local:[]) ])).sort());
+      }
     })();
   }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    // allow itemType to be empty if advanced few-shot is enabled
+    // Require profile when advanced is enabled
+    if (useAdvanced) {
+      const prof = typeof selectedProfile === "string" ? selectedProfile.trim() : "";
+      if (!prof) {
+        enqueueSnackbar("Please select a Few-shot profile", { variant: "warning" });
+        return;
+      }
+    }
+    // Always require an item type (backend requires it)
     const runningFewShot = useAdvanced && typeof selectedProfile === "string" && selectedProfile.trim();
-    if (!files.length || (!runningFewShot && !itemType)) {
-      enqueueSnackbar(runningFewShot ? "Please select at least one image" : "Please select an item type or enable Few-shot", { variant: "warning" });
+    if (!files.length || !itemType) {
+      enqueueSnackbar(!files.length ? "Please select at least one image" : "Please select an item type", { variant: "warning" });
       return;
     }
 
@@ -74,11 +83,6 @@ const ImageUpload = ({ setResult }) => {
           ...(typeof selectedProfile === "string" && selectedProfile.trim()
             ? { few_shot_profile: selectedProfile.trim() }
             : {}),
-          ...(pointsPerSide !== "" ? { points_per_side: Number(pointsPerSide) } : {}),
-          ...(predIou !== "" ? { pred_iou_thresh: Number(predIou) } : {}),
-          ...(stability !== "" ? { stability_score_thresh: Number(stability) } : {}),
-          ...(minRegion !== "" ? { min_mask_region_area: Number(minRegion) } : {}),
-          ...(maxMasks !== "" ? { max_masks: Number(maxMasks) } : {}),
         }
       : {};
 
@@ -90,10 +94,32 @@ const ImageUpload = ({ setResult }) => {
       } else {
         data = await uploadImagesBatch(files, itemType, advancedOpts);
       }
+
+      // If backend auto-switched the profile, inform the user for at least 5 seconds
+      if (useAdvanced && data) {
+        const switched = data.profile_auto_switched || data?.results?.profile_auto_switched;
+        const msg = data.profile_switch_message;
+        const switchedTo = data.profile_switched_to;
+        if (switched && msg) {
+          enqueueSnackbar(msg, { variant: "info", autoHideDuration: 5000 });
+        }
+        if (switched && typeof switchedTo === "string") {
+          setSelectedProfile(switchedTo);
+        }
+      }
       setResult(data);
-      navigate("/detection-result", { state: { result: data } });
+  navigate("/detection-result", { state: { result: data } });
       enqueueSnackbar("Image(s) uploaded successfully!", { variant: "success" });
     } catch (err) {
+      const status = err?.response?.status;
+      // Handle backend directive for missing profile samples
+      if (status === 428 && err?.response?.data?.action === "needs_profile_samples") {
+        const p = err?.response?.data?.profile || selectedProfile || "";
+        const it = err?.response?.data?.item_type || itemType || "";
+        enqueueSnackbar("Oh I am not able to predict this image. Please upload sample images.", { variant: "info" });
+        navigate(`/upload-samples?profile=${encodeURIComponent(p)}&item_type=${encodeURIComponent(it)}`);
+        return;
+      }
       const serverMsg =
         err?.response?.data?.error ||
         err?.response?.data?.message ||
@@ -209,7 +235,7 @@ const ImageUpload = ({ setResult }) => {
               )}
             </Box>
 
-            {/* Item Type */}
+            {/* Item Type: select or type your own */}
             <Autocomplete
               sx={{
                 width: "100%",
@@ -226,11 +252,13 @@ const ImageUpload = ({ setResult }) => {
                 "& .MuiAutocomplete-popupIndicator": { color: "#21cbf3" },
               }}
               options={options}
+              freeSolo
               value={itemType || null}
-              onChange={(e, newValue) => setItemType(newValue || "")}
+              onChange={(e, newValue) => setItemType((newValue || "").trim())}
+              onInputChange={(e, newInput) => setItemType((newInput || "").trim())}
               ListboxProps={{ style: { maxHeight: 140, overflowY: "auto", marginTop: 10 } }}
               renderInput={(params) => (
-                <TextField {...params} label="Select Item Type" placeholder="Choose one..."  />
+                <TextField {...params} label="Item Type" placeholder="Select or type a label (e.g., dog)" />
               )}
             />
 
@@ -238,13 +266,14 @@ const ImageUpload = ({ setResult }) => {
             <Accordion
               expanded={advancedOpen}
               onChange={() => setAdvancedOpen((v) => !v)}
+              disableGutters
               sx={{
                 borderRadius: 2,
                 boxShadow: "0 6px 20px rgba(0,0,0,0.08)",
                 "&::before": { display: "none" },
               }}
             >
-              <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+              <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ px: 1 }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 2, width: "100%", justifyContent: "space-between" }}>
                   <Typography sx={{ fontWeight: 700, color: "#1976d2" }}>Advanced Options</Typography>
                   <FormControlLabel
@@ -253,102 +282,45 @@ const ImageUpload = ({ setResult }) => {
                   />
                 </Box>
               </AccordionSummary>
-              <AccordionDetails>
-                <Grid container spacing={2}>
-                  {/* Few-shot profile selector + quick create */}
-                  <Grid item xs={12} md={6}>
-                    <Autocomplete
-                      options={fewShotProfiles} // strings
-                      value={selectedProfile || null}
-                      onChange={(e, v) => setSelectedProfile(v || null)}
-                      renderInput={(params) => <TextField {...params} label="Few-shot Profile (optional)" />}
-                    />
-                    <Box sx={{ mt: 1, display: "flex", gap: 1 }}>
+              <AccordionDetails sx={{ py: 0.5, px: 1 }}>
+                {/* Few-shot profile selector */}
+                <Box sx={{ width: '100%' }}>
+                  <Autocomplete
+                    options={fewShotProfiles}
+                    value={selectedProfile || null}
+                    onChange={(e, v) => setSelectedProfile(v || null)}
+                    sx={{ width: '100%' }}
+                    renderInput={(params) => (
                       <TextField
-                        label="New Profile Name"
-                        value={newProfileName}
-                        onChange={(e) => setNewProfileName(e.target.value)}
-                        size="small"
+                        {...params}
+                        label="Few-shot Profile (optional)"
                         fullWidth
+                        sx={{
+                          '& .MuiOutlinedInput-root': {
+                            height: 64,
+                            fontSize: 16,
+                            '& .MuiOutlinedInput-input': { py: 1.5 },
+                          },
+                          '& .MuiInputLabel-root': { fontSize: 14 },
+                        }}
                       />
-                      <Button variant="outlined" onClick={handleCreateProfile}>
-                        Create
-                      </Button>
-                    </Box>
-                  </Grid>
+                    )}
+                  />
+                </Box>
 
-                  {/* SAM knobs */}
-                  <Grid item xs={12} md={6}>
-                    <Grid container spacing={1.5}>
-                      <Grid item xs={6}>
-                        <TextField
-                          label="points_per_side"
-                          type="number"
-                          value={pointsPerSide}
-                          onChange={(e) => setPointsPerSide(e.target.value)}
-                          fullWidth
-                          size="small"
-                        />
-                      </Grid>
-                      <Grid item xs={6}>
-                        <TextField
-                          label="pred_iou_thresh"
-                          type="number"
-                          inputProps={{ step: "0.01", min: "0", max: "1" }}
-                          value={predIou}
-                          onChange={(e) => setPredIou(e.target.value)}
-                          fullWidth
-                          size="small"
-                        />
-                      </Grid>
-                      <Grid item xs={6}>
-                        <TextField
-                          label="stability_score_thresh"
-                          type="number"
-                          inputProps={{ step: "0.01", min: "0", max: "1" }}
-                          value={stability}
-                          onChange={(e) => setStability(e.target.value)}
-                          fullWidth
-                          size="small"
-                        />
-                      </Grid>
-                      <Grid item xs={6}>
-                        <TextField
-                          label="min_mask_region_area"
-                          type="number"
-                          value={minRegion}
-                          onChange={(e) => setMinRegion(e.target.value)}
-                          fullWidth
-                          size="small"
-                        />
-                      </Grid>
-                      <Grid item xs={6}>
-                        <TextField
-                          label="max_masks"
-                          type="number"
-                          value={maxMasks}
-                          onChange={(e) => setMaxMasks(e.target.value)}
-                          fullWidth
-                          size="small"
-                        />
-                      </Grid>
-                    </Grid>
-                  </Grid>
-                </Grid>
-
-                {useAdvanced && selectedProfile && (
+        {useAdvanced && selectedProfile && (
                   <Box
                     sx={{
-                      mt: 1.5,
-                      p: 1,
+          mt: 1,
+          p: 0.75,
                       borderRadius: 1.5,
                       bgcolor: "#e3f2fd",
                       color: "#0d47a1",
-                      fontSize: 13,
+          fontSize: 12,
                       fontWeight: 700,
                     }}
                   >
-                    Few-shot enabled — you can leave "Item Type" empty. The model will classify segments using profile "{selectedProfile}".
+          Few-shot enabled — select a profile to classify segments using profile "{selectedProfile}".
                   </Box>
                 )}
               </AccordionDetails>
@@ -359,7 +331,9 @@ const ImageUpload = ({ setResult }) => {
               <Button
                 type="submit"
                 variant="contained"
-                disabled={loading}
+                disabled={
+                  loading || !itemType || (useAdvanced && !(typeof selectedProfile === "string" && selectedProfile.trim()))
+                }
                 sx={{
                   py: 1.8,
                   background: "linear-gradient(135deg,#1976d2,#21cbf3)",

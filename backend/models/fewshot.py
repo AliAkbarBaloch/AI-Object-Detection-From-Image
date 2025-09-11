@@ -134,22 +134,17 @@ class FewShotManager:
         if not ex or not any(ex.values()):
             raise RuntimeError(f"No exemplars found for profile '{name}'. Add images before training.")
 
-        # Flatten and validate
+        # Flatten and validate (allow single-label training)
         items = []
         labels = sorted([k for k, v in ex.items() if v])
-        if len(labels) < 2:
-            raise RuntimeError(
-                f"Need at least 2 labels to train a classifier; found {len(labels)} in '{name}'."
-            )
-
         label_to_idx = {lab: i for i, lab in enumerate(labels)}
         for lab, paths in ex.items():
             for p in (paths or []):
                 if os.path.exists(p):
                     items.append((p, label_to_idx[lab]))
 
-        if len(items) < len(labels):
-            raise RuntimeError("Not enough images to cover all classes.")
+        if len(items) < 1:
+            raise RuntimeError("Not enough images to train.")
 
         # 2) Tiny dataset wrapper
         class ImgDS(Dataset):
@@ -182,8 +177,11 @@ class FewShotManager:
 
         # 3) Split train/val
         n_total = len(items)
-        n_val = max(1, int(0.2 * n_total))
-        n_train = n_total - n_val
+        if n_total <= 1:
+            n_val = 0
+        else:
+            n_val = max(1, int(0.2 * n_total))
+        n_train = max(0, n_total - n_val)
         train_set, val_set = random_split(items, [n_train, n_val])
         ds_train = ImgDS(train_set, train=True)
         ds_val   = ImgDS(val_set,   train=False)

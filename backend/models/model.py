@@ -31,6 +31,12 @@ MAX_SIDE = int(os.getenv("OC_MAX_SIDE", "1024"))
 TOP_N = int(os.getenv("OC_TOP_N", "6"))
 LIKENESS_GATE = float(os.getenv("OC_LIKENESS_GATE", "0.05"))
 RESNET_CONF_GATE = float(os.getenv("OC_RESNET_CONF_GATE", "0.20"))
+FS1_SIM_THRESH = float(os.getenv("OC_FS1_SIM_THRESH", "0.60"))  # threshold for single-class few-shot gating
+NMS_IOU_THRESH = float(os.getenv("OC_NMS_IOU_THRESH", "0.5"))    # IoU threshold for deduping overlapping segments
+ADV_MAX_MASKS = int(os.getenv("OC_ADV_MAX_MASKS", "64"))
+ADV_MIN_MASK_REGION = int(os.getenv("OC_ADV_MIN_MASK_REGION", "800"))
+ADV_POINTS_PER_SIDE = int(os.getenv("OC_ADV_POINTS_PER_SIDE", "16"))
+FS_CLUSTER_RADIUS = float(os.getenv("OC_FS_CLUSTER_RADIUS", "0.6"))  # relative to max(w,h)
 TORCH_THREADS = int(os.getenv("TORCH_NUM_THREADS", "4"))
 torch.set_num_threads(TORCH_THREADS)
 models_used = []
@@ -65,12 +71,52 @@ CANONICAL_ALIASES = {
         "furniture", "chair", "table", "sofa", "couch", "desk",
         "drawer", "cabinet", "wooden surface",
     ],
+    "headphone": ["headphone", "headphones", "headset", "earphones", "earbuds", "earpiece"],
 }
-ALIAS_TO_CANONICAL = {
-    a.lower(): canonical.lower()
-    for canonical, aliases in CANONICAL_ALIASES.items()
-    for a in aliases
-}
+
+# --- Dynamic alias extension from Few-Shot labels ---
+def _extend_aliases_from_fewshot():
+    """Extend CANONICAL_ALIASES with any labels found in Few-Shot profiles.
+    Each new label maps to a simple alias list [label, label_plural_guess].
+    Safe no-op if fs manager is unavailable or no profiles exist.
+    """
+    try:
+        fs = FewShotManager()
+        profiles = fs.list_profiles() or []
+        discovered = set()
+        for name in profiles:
+            exmap = fs.get_exemplar_map(name) or {}
+            for lab in (exmap.keys()):
+                ln = (lab or "").strip().lower()
+                if ln:
+                    discovered.add(ln)
+        for lab in sorted(discovered):
+            if lab not in CANONICAL_ALIASES:
+                # naive pluralization heuristic
+                aliases = [lab]
+                if not lab.endswith("s"):
+                    if lab.endswith(("ch", "sh", "x", "s", "z")):
+                        aliases.append(lab + "es")
+                    else:
+                        aliases.append(lab + "s")
+                CANONICAL_ALIASES[lab] = aliases
+    except Exception:
+        # best-effort only
+        pass
+
+def _rebuild_alias_index():
+    global ALIAS_TO_CANONICAL
+    ALIAS_TO_CANONICAL = {
+        a.lower(): canonical.lower()
+        for canonical, aliases in CANONICAL_ALIASES.items()
+        for a in aliases
+    }
+
+# Extend aliases at import (best effort) and build index
+_extend_aliases_from_fewshot()
+_rebuild_alias_index()
+
+# --- Alias helpers ---
 def build_candidate_labels(item_type: str | None, max_per_class: int = 5, max_total: int = 64) -> list[str]:
     def dedup(seq): return list(dict.fromkeys(seq))
     if item_type:
@@ -146,6 +192,71 @@ def _tensor_to_pil(img_chw_uint8: torch.Tensor) -> Image.Image:
     return Image.fromarray(arr)
 
 # -------------------------
+# NMS utilities for deduping overlapping segments
+# -------------------------
+def _bbox_iou(boxA, boxB) -> float:
+    if boxA is None or boxB is None:
+        return 0.0
+    y0A, y1A, x0A, x1A = boxA
+    y0B, y1B, x0B, x1B = boxB
+    inter_y0 = max(y0A, y0B)
+    inter_x0 = max(x0A, x0B)
+    inter_y1 = min(y1A, y1B)
+    inter_x1 = min(x1A, x1B)
+    inter_w = max(0, inter_x1 - inter_x0 + 1)
+    inter_h = max(0, inter_y1 - inter_y0 + 1)
+    inter = inter_w * inter_h
+    areaA = max(0, (y1A - y0A + 1)) * max(0, (x1A - x0A + 1))
+    areaB = max(0, (y1B - y0B + 1)) * max(0, (x1B - x0B + 1))
+    union = areaA + areaB - inter
+    if union <= 0:
+        return 0.0
+    return inter / union
+
+def _nms_indices(boxes: list, scores: list[float], iou_thresh: float = NMS_IOU_THRESH) -> list[int]:
+    if not boxes:
+        return []
+    order = sorted(range(len(boxes)), key=lambda i: scores[i] if i < len(scores) else 0.0, reverse=True)
+    keep = []
+    while order:
+        i = order.pop(0)
+        keep.append(i)
+        order = [j for j in order if _bbox_iou(boxes[i], boxes[j]) < iou_thresh]
+    return keep
+
+def _box_center(box):
+    if not box:
+        return (0.0, 0.0)
+    y0, y1, x0, x1 = box
+    cy = (y0 + y1) / 2.0
+    cx = (x0 + x1) / 2.0
+    w = max(1.0, x1 - x0 + 1)
+    h = max(1.0, y1 - y0 + 1)
+    r = FS_CLUSTER_RADIUS * max(w, h)
+    return (cy, cx, r)
+
+def _cluster_select_indices(boxes: list, scores: list[float]) -> list[int]:
+    """Greedy clustering by centroid distance with radius ~ max(w,h)*FS_CLUSTER_RADIUS.
+    Returns indices of boxes kept after clustering.
+    """
+    order = sorted(range(len(boxes)), key=lambda i: scores[i] if i < len(scores) else 0.0, reverse=True)
+    selected = []
+    selected_centers = []  # (cy,cx,r)
+    for i in order:
+        cy, cx, r = _box_center(boxes[i])
+        keep = True
+        for (sy, sx, sr) in selected_centers:
+            dy = cy - sy
+            dx = cx - sx
+            if (dy*dy + dx*dx) ** 0.5 <= max(r, sr):
+                keep = False
+                break
+        if keep:
+            selected.append(i)
+            selected_centers.append((cy, cx, r))
+    return selected
+
+# -------------------------
 # ImageNet ResNet-50 backbone for prototype few-shot (no training)
 # -------------------------
 _IMAGENET_BACKBONE = None
@@ -205,6 +316,11 @@ def count_objects(
     run: SAM -> ResNet-50 (few-shot head).
     Otherwise, fallback to: SAM -> ResNet-50 -> BART zero-shot.
     """
+    # Refresh aliases so labels added at runtime are recognized without restart
+    try:
+        _extend_aliases_from_fewshot(); _rebuild_alias_index()
+    except Exception:
+        pass
     # Load & optionally downscale image
     image = Image.open(image_path).convert("RGB")
     if max(image.size) > MAX_SIDE:
@@ -219,14 +335,20 @@ def count_objects(
     inference_times['sam_load'] = time.time() - start_time
     # --- SAM masks
     image_np = np.array(image).astype(np.float32)
-    masks_sorted = _gen_masks(image_np, sam, sam_params)
-
+    effective_sam_params = dict(sam_params or {})
+    if (mode or "").lower() == "advanced":
+        if effective_sam_params.get("points_per_side") is None:
+            effective_sam_params["points_per_side"] = ADV_POINTS_PER_SIDE
+        if effective_sam_params.get("min_mask_region_area") is None:
+            effective_sam_params["min_mask_region_area"] = ADV_MIN_MASK_REGION
+        # Caller can still override max_masks via request; we set default later for top_n
+    masks_sorted = _gen_masks(image_np, sam, effective_sam_params)
     max_masks = TOP_N
-    if mode == "advanced" and sam_params and sam_params.get("max_masks") is not None:
+    if (mode or "").lower() == "advanced":
         try:
-            max_masks = int(sam_params.get("max_masks"))
+            max_masks = int(effective_sam_params.get("max_masks", ADV_MAX_MASKS))
         except Exception:
-            pass
+            max_masks = ADV_MAX_MASKS
     pan = _make_panoptic(H, W, masks_sorted, max_masks)
 
     # --- Visualization
@@ -339,6 +461,44 @@ def count_objects(
                         final_labels = [infer.classes[int(i)] for i in idx]
                         final_confs  = [float(c) for c in confs]
 
+            # Special handling: if the trained few-shot checkpoint has a single class,
+            # re-score segments by exemplar prototype similarity and gate by threshold to avoid counting all segments.
+            if len(getattr(infer, 'classes', []) or []) == 1:
+                try:
+                    fs = FewShotManager()
+                    exmap_sc = fs.get_exemplar_map(profile) or {}
+                    sole_label = infer.classes[0]
+                    ex_paths = [p for p in (exmap_sc.get(sole_label) or []) if os.path.exists(p)]
+                    ex_imgs = []
+                    for p in ex_paths:
+                        try:
+                            ex_imgs.append(Image.open(p).convert("RGB"))
+                        except Exception:
+                            pass
+                    if ex_imgs:
+                        proto_feats = _embed_pil_images(ex_imgs, _DEVICE)  # [N,2048]
+                        proto = proto_feats.mean(dim=0, keepdim=True)
+                        proto = torch.nn.functional.normalize(proto, dim=-1)  # [1,2048]
+                        seg_feats = _embed_pil_images(pil_crops, _DEVICE)    # [S,2048]
+                        sims = torch.matmul(seg_feats, proto.T).squeeze(-1)  # [S]
+                        # map cosine [-1,1] -> [0,1]
+                        sims01 = (sims + 1.0) / 2.0
+                        gated_labels, gated_confs = [], []
+                        for j, base_lab in enumerate(final_labels):
+                            conf = float(sims01[j].item()) if j < sims01.shape[0] else 0.0
+                            if conf >= FS1_SIM_THRESH:
+                                gated_labels.append(sole_label)
+                                gated_confs.append(conf)
+                            else:
+                                # treat as background (not counted)
+                                gated_labels.append("")
+                                gated_confs.append(conf)
+                        final_labels = gated_labels
+                        final_confs = gated_confs
+                except Exception:
+                    # If prototype gating fails, keep original predictions
+                    pass
+
             # ---- two modes:
             if item_type:
                 if item_type not in infer.classes:
@@ -347,8 +507,16 @@ def count_objects(
                     pos_confs = []
                 else:
                     target_label = item_type
-                    target_count = sum(1 for l in final_labels if l == target_label)
-                    pos_confs = [c for l, c in zip(final_labels, final_confs) if l == target_label]
+                    pos_idx = [i for i, l in enumerate(final_labels) if l == target_label]
+                    pos_boxes = [seg_abs_bboxes[i] for i in pos_idx]
+                    pos_scores = [final_confs[i] for i in pos_idx]
+                    # Apply IoU-NMS then centroid clustering
+                    sel_rel = _nms_indices(pos_boxes, pos_scores, NMS_IOU_THRESH)
+                    nms_idx = [pos_idx[i] for i in sel_rel]
+                    c_rel = _cluster_select_indices([seg_abs_bboxes[i] for i in nms_idx], [final_confs[i] for i in nms_idx])
+                    sel_idx = [nms_idx[i] for i in c_rel]
+                    target_count = len(sel_idx)
+                    pos_confs = [final_confs[i] for i in sel_idx]
             else:
                 from collections import Counter
                 freq = Counter(final_labels)
@@ -368,9 +536,21 @@ def count_objects(
             matched_segment_filenames, matched_segments_meta = [], []
             try:
                 target_for_matches = target_label if target_label else None
-                for idx, (seg, lab, conf) in enumerate(zip(segments, final_labels, final_confs)):
-                    if target_for_matches and lab != target_for_matches:
-                        continue
+                # Only save matched crops for selected NMS indices
+                if target_for_matches:
+                    pos_idx = [i for i, l in enumerate(final_labels) if l == target_for_matches]
+                    pos_boxes = [seg_abs_bboxes[i] for i in pos_idx]
+                    pos_scores = [final_confs[i] for i in pos_idx]
+                    sel_rel = _nms_indices(pos_boxes, pos_scores, NMS_IOU_THRESH)
+                    nms_idx = [pos_idx[i] for i in sel_rel]
+                    c_rel = _cluster_select_indices([seg_abs_bboxes[i] for i in nms_idx], [final_confs[i] for i in nms_idx])
+                    selected = [nms_idx[i] for i in c_rel]
+                else:
+                    selected = list(range(len(segments)))
+                for idx in selected:
+                    seg = segments[idx]
+                    lab = final_labels[idx]
+                    conf = final_confs[idx] if idx < len(final_confs) else 0.0
                     seg_np = seg.detach().cpu().permute(1, 2, 0).numpy()
                     seg_np = np.clip(seg_np, 0, 255).astype(np.uint8)
                     seg_img = Image.fromarray(seg_np)
@@ -485,39 +665,25 @@ def count_objects(
                         final_confs.append(conf)
                         segment_sources.append("few-shot-proto")
 
-                    # Save matched crops for target class (if specified)
+                    # Prepare matched crops containers
                     matched_segment_filenames, matched_segments_meta = [], []
                     canonical_item = normalize_pred(item_type)
-                    try:
-                        for idx, (seg, lab) in enumerate(zip(segments, final_labels)):
-                            if item_type and lab != canonical_item:
-                                continue
-                            seg_np = seg.detach().cpu().permute(1, 2, 0).numpy()
-                            seg_np = np.clip(seg_np, 0, 255).astype(np.uint8)
-                            seg_img = Image.fromarray(seg_np)
-                            match_filename = f"{base_name}_{run_id}_match_{idx}.png"
-                            match_abs_path = os.path.join(os.path.dirname(image_path), match_filename)
-                            seg_img.save(match_abs_path)
-                            matched_segment_filenames.append(match_filename)
-                            matched_segments_meta.append({
-                                'filename': match_filename,
-                                'label': lab,
-                                'predicted_class': lab,
-                                'class_conf': None,
-                                'label_conf': final_confs[idx] if idx < len(final_confs) else None,
-                                'source': 'few-shot-proto',
-                            })
-                    except Exception:
-                        matched_segment_filenames, matched_segments_meta = [], []
 
-                    # Count & confidence aggregation
+                    # Count & confidence aggregation with NMS dedupe
                     canonical_item = normalize_pred(item_type)
-                    count = sum(1 for l in final_labels if (not item_type) or l == canonical_item)
+                    pos_idx = [i for i, l in enumerate(final_labels) if (not item_type) or l == canonical_item]
+                    pos_boxes = [seg_abs_bboxes[i] for i in pos_idx]
+                    pos_scores = [final_confs[i] for i in pos_idx]
+                    sel_rel = _nms_indices(pos_boxes, pos_scores, NMS_IOU_THRESH)
+                    nms_idx = [pos_idx[i] for i in sel_rel]
+                    c_rel = _cluster_select_indices([seg_abs_bboxes[i] for i in nms_idx], [final_confs[i] for i in nms_idx])
+                    sel_idx = [nms_idx[i] for i in c_rel]
+                    count = len(sel_idx)
                     try:
                         conf_values = []
-                        for l, lc in zip(final_labels, final_confs):
-                            if (not item_type and l) or (item_type and l == canonical_item):
-                                conf_values.append(max(0.0, min(0.99, float(lc))))
+                        for i in sel_idx:
+                            lc = final_confs[i] if i < len(final_confs) else 0.0
+                            conf_values.append(max(0.0, min(0.99, float(lc))))
                         if conf_values:
                             mean_conf = sum(conf_values) / len(conf_values)
                             prod_term = 1.0
@@ -626,7 +792,7 @@ def count_objects(
             final_label_confs.append(0.0)
             segment_sources.append("coarse")
 
-    # Save matched crops for target class
+    # Save matched crops for target class (original zero-shot behavior)
     matched_segment_filenames, matched_segments_meta = [], []
     try:
         for idx, (seg, lab, pclass, src) in enumerate(zip(segments, final_labels, predicted_classes, segment_sources)):
@@ -650,7 +816,7 @@ def count_objects(
     except Exception:
         matched_segment_filenames, matched_segments_meta = [], []
 
-    # final count & a blended confidence
+    # final count & a blended confidence (original zero-shot behavior)
     count = sum(1 for l in final_labels if l == canonical_item)
     try:
         tau_rc, tau_lc, cap_per = 1.3, 1.1, 0.95

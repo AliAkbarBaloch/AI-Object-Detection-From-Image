@@ -1,12 +1,9 @@
 import api from "./axiosConfig";
 
 // ---------- Few-shot profile APIs ----------
-export const createFewShotProfile = async ({ name, encoder = "clip", temperature = 20.0, threshold = 0.25 }) => {
+export const createFewShotProfile = async ({ name }) => {
   const form = new FormData();
   form.append("name", name);
-  form.append("encoder", encoder);
-  form.append("temperature", String(temperature));
-  form.append("threshold", String(threshold));
   const { data } = await api.post("/FewShot/create", form);
   return data;
 };
@@ -14,6 +11,11 @@ export const createFewShotProfile = async ({ name, encoder = "clip", temperature
 export const listFewShotProfiles = async () => {
   const { data } = await api.get("/FewShot/list");
   return data?.profiles || [];
+};
+
+export const listAllLabels = async () => {
+  const { data } = await api.get("/FewShot/labels");
+  return data?.labels || [];
 };
 
 export const deleteFewShotProfile = async (name) => {
@@ -31,6 +33,18 @@ export const addFewShotExemplars = async ({ name, label, files }) => {
   const { data } = await api.post("/FewShot/add_exemplars", form, {
     headers: { "Content-Type": "multipart/form-data" },
   });
+  return data;
+};
+
+export const trainFewShotProfile = async ({ name, epochs, lr, batch_size, weight_decay, unfreeze_last_block }) => {
+  const form = new FormData();
+  form.append("name", name);
+  if (epochs !== undefined) form.append("epochs", String(epochs));
+  if (lr !== undefined) form.append("lr", String(lr));
+  if (batch_size !== undefined) form.append("batch_size", String(batch_size));
+  if (weight_decay !== undefined) form.append("weight_decay", String(weight_decay));
+  if (unfreeze_last_block !== undefined) form.append("unfreeze_last_block", String(unfreeze_last_block));
+  const { data } = await api.post("/FewShot/train_resnet", form);
   return data;
 };
 
