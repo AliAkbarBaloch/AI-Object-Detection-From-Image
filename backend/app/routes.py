@@ -491,7 +491,7 @@ class CountResource(Resource):
                 return {'error': f'Failed to save image: {str(e)}'}, 500
 
             try:
-                inference_start = time.time()
+                
                 result = count_objects(
                     image_path_abs,
                     item_type,
@@ -499,8 +499,7 @@ class CountResource(Resource):
                     sam_params=sam_params,
                     few_shot_profile=few_shot_profile
                 )
-                inference_time = time.time() - inference_start
-                INFERENCE_TIME.labels(model="ResNet50").observe(inference_time)
+                
             except Exception as e:
                 return {'error': f'Model error: {str(e)}'}, 500
 
