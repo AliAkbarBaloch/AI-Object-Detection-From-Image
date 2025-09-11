@@ -1,5 +1,5 @@
 # models/model.py
-import os
+import os ,time
 import uuid
 import urllib.request
 import matplotlib
@@ -33,6 +33,8 @@ LIKENESS_GATE = float(os.getenv("OC_LIKENESS_GATE", "0.05"))
 RESNET_CONF_GATE = float(os.getenv("OC_RESNET_CONF_GATE", "0.20"))
 TORCH_THREADS = int(os.getenv("TORCH_NUM_THREADS", "4"))
 torch.set_num_threads(TORCH_THREADS)
+models_used = []
+inference_times = {} 
 
 # -------------------------
 # Canonical aliases & normalization (for fallback zero-shot)
@@ -109,7 +111,6 @@ def _load_sam(device: str):
     if not os.path.exists(checkpoint_path):
         url = "https://dl.fbaipublicfiles.com/segment_anything/sam_vit_b_01ec64.pth"
         urllib.request.urlretrieve(url, checkpoint_path)
-    start_time = time.time()
     sam = sam_model_registry["vit_b"](checkpoint=checkpoint_path)
     models_used.append("SAM-vit_b")
     sam.to(device)
@@ -213,9 +214,9 @@ def count_objects(
     H, W = image.size[1], image.size[0]
     base_name = os.path.splitext(os.path.basename(image_path))[0]
     run_id = uuid.uuid4().hex[:8]
-
+    start_time = time.time()
     sam = _get_sam()
-
+    inference_times['sam_load'] = time.time() - start_time
     # --- SAM masks
     image_np = np.array(image).astype(np.float32)
     masks_sorted = _gen_masks(image_np, sam, sam_params)
@@ -299,16 +300,21 @@ def count_objects(
     if use_fewshot:
         try:
             infer = ResNetFewShotInfer(profile)
+            models_used.append("ResNet-50_fewshot")
             pil_crops = [_tensor_to_pil(seg) for seg in segments]
+            start_time = time.time()
             # Prefer predict_labels; fallback to predict_proba for compatibility
             if hasattr(infer, 'predict_labels') and callable(getattr(infer, 'predict_labels')):
                 preds = infer.predict_labels(pil_crops)  # [(label, conf), ...]
+                inference_times["ResNet-50_fewshot"] = time.time() - start_time
                 final_labels = [lab for lab, _ in preds]
                 final_confs  = [conf for _, conf in preds]
             else:
                 # Try predict_proba if available; otherwise compute manually via model forward.
                 if hasattr(infer, 'predict_proba') and callable(getattr(infer, 'predict_proba')):
+                    start_time = time.time()
                     probs = infer.predict_proba(pil_crops)
+                    inference_times["ResNet-50_fewshot"] = time.time() - start_time
                     if probs.numel() == 0:
                         final_labels, final_confs = [], []
                     else:
@@ -322,7 +328,9 @@ def count_objects(
                     device = getattr(infer, 'device', _DEVICE)
                     batch = torch.stack([tfimg(img.convert("RGB")) for img in pil_crops], dim=0).to(device)
                     with torch.no_grad():
+                        start_time = time.time()
                         logits = infer.model(batch)
+                        inference_times["ResNet-50_fewshot"] = time.time() - start_time
                         probs = torch.softmax(logits, dim=-1).cpu()
                     if probs.numel() == 0:
                         final_labels, final_confs = [], []
@@ -556,7 +564,10 @@ def count_objects(
     pil_crops = [_tensor_to_pil(seg) for seg in segments]
     inputs = _RESNET_PROC(images=pil_crops, return_tensors="pt")
     with torch.no_grad():
+        start_time = time.time()
         outputs = _RESNET(**inputs)
+        inference_times["ResNet-50"] = time.time() - start_time
+        models_used.append("ResNet-50")
         probs = torch.softmax(outputs.logits, dim=-1)
         top_idx = probs.argmax(dim=-1)
     predicted_classes = [_RESNET.config.id2label[int(i)] for i in top_idx]
@@ -586,7 +597,10 @@ def count_objects(
     if premises:
         enc = _BART_TOK(premises, hyp_labels, return_tensors="pt", padding=True, truncation=True)
         with torch.no_grad():
+            start_time = time.time()
             logits = _BART(**enc).logits
+            inference_times["DistilBERT"] = time.time() - start_time
+            models_used.append("DistilBERT")
         entail = logits[:, _ENTAILMENT_IDX]
         ptr, i = 0, 0
         queued_segments = []
@@ -678,6 +692,8 @@ def count_objects(
         'matched_segment_filenames': matched_segment_filenames,
         'matched_segments': matched_segments_meta,
         'matched_segments_merged_filename': None,
+        'inference_times': inference_times,
+        'models_used': models_used,
         'fs_debug': {
             'mode_received': mode,
             'profile_received': profile,
@@ -685,4 +701,5 @@ def count_objects(
             'ckpt_exists': ckpt_exists,
             'few_shot_error': few_shot_error
         }
+
     }
