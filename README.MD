@@ -1,44 +1,4 @@
 > Complete this template and keep it at the top of your README. Delete this instruction.
-
-
-# Group 2
-
-| Name              | Email                      | FIM ID     |
-|-------------------|----------------------------|------------|
-| Ali Akbar         | akbar01@ads.uni-passau.de  | @akbar     |
-| Saeid Khalilian   | khalil10@ads.uni-passau.de | @khalilian |
-| Yunus Emre Balkis | balkis01@ads.uni-passau.de | @balkis    |
-
----
-
-## Project Overview
-
-End-to-end **object counting** application:
-
-- **Backend:** Flask + Flask-RESTX, SAM segmentation + ResNet classifier, optional **Advanced mode** (tunable SAM knobs) and **Few-shot learning** (CLIP exemplars per label).
-- **Frontend:** React (CRA) with a clean, modern UI. Upload images (single/batch), toggle advanced options, pick a few-shot profile, see segmentation overlays + matched segments, and submit corrections.
-- **Tests:** Unit tests for API and model pipeline; CI-friendly mocked tests included.
-
----
-
-## Backend Setup
-
-### Requirements
-
-- macOS or Linux
-- Python **3.10+**
-- Git
-- MongoDB Atlas (or any MongoDB). Provide `MONGO_URI`.
-- Optional: Docker
-
-### Install
-
-```bash
-git clone <your-repo-url>.git
-cd group-2
-
-# Create venv
-python3 -m venv .venv
 # Group 2 – Object Counting App
 
 | Name              | Email                      | FIM ID     |
