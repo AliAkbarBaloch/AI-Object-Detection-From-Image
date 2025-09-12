@@ -9,6 +9,14 @@ from werkzeug.exceptions import BadRequest
 from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
 from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
+# Few-shot profile manager
+from models.fewshot import FewShotManager
+fs_mgr = FewShotManager()
+# ResNet-50 few-shot trainer - FIX THIS IMPORT
+from models.resnet_fewshot import train_resnet_head, TrainConfig, has_checkpoint
+# Add this import at the top of routes.py with other imports
+from PIL import Image
+
 
 # Access Api via app.api
 api = app.api
@@ -46,12 +54,7 @@ from models.db import (
     results_collection,
 )
 
-# Few-shot profile manager (stores exemplar paths)
-from models.fewshot import FewShotManager
-fs_mgr = FewShotManager()
 
-# NEW: ResNet-50 few-shot trainer
-from models.resnet_fewshot import train_resnet_head, TrainConfig
 
 # -----------------
 # Metrics
@@ -97,10 +100,6 @@ MODELS_USED = Gauge(
     ["model"]
 )
 
-# Feature flag: enforce strict profile-name alignment in advanced mode.
-# Default is relaxed (0) for tests and local dev; set to 1 in production to enable 428 redirects.
-STRICT_FS_ALIGNMENT = str(os.getenv("OC_STRICT_FS_ALIGNMENT", "0")).strip() in ("1", "true", "True", "yes", "on")
-
 model_metrics = {
     "resnet50": {"accuracy": [], "precision": [], "recall": []},
     "sam": {"accuracy": [], "precision": [], "recall": []},
@@ -123,7 +122,8 @@ count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 count_parser.add_argument('image', location='files', type=FileStorage, required=True, help='Image file')
 count_parser.add_argument('mode', type=str, required=False, default='basic', help='basic or advanced')
-count_parser.add_argument('few_shot_profile', type=str, required=False, help='Few-shot profile name')
+# NOTE: few_shot_profile is no longer required from client; backend derives from item_type if advanced
+count_parser.add_argument('few_shot_profile', type=str, required=False, help='(optional) legacy - ignored if advanced and empty')
 count_parser.add_argument('points_per_side', type=int, required=False)
 count_parser.add_argument('pred_iou_thresh', type=float, required=False)
 count_parser.add_argument('stability_score_thresh', type=float, required=False)
@@ -141,7 +141,7 @@ batch_count_parser.add_argument('stability_score_thresh', type=float, required=F
 batch_count_parser.add_argument('min_mask_region_area', type=int, required=False)
 batch_count_parser.add_argument('max_masks', type=int, required=False)
 
-# Few-shot parsers (ENCODER/CLIP REMOVED)
+# Few-shot parsers
 create_parser = fewshot_ns.parser()
 create_parser.add_argument('name', type=str, required=True, help='Profile name')
 
@@ -151,7 +151,6 @@ multi_add_parser.add_argument('label', type=str, required=True, location='form',
 multi_add_parser.add_argument('image',  location='files', type=FileStorage, required=False, help='One exemplar image (repeatable)')
 multi_add_parser.add_argument('images', location='files', type=FileStorage, required=False, action='append', help='Multiple exemplar images')
 
-# add near other fewshot endpoints
 train_parser = fewshot_ns.parser()
 train_parser.add_argument('name', type=str, required=True, help='Profile name to train')
 train_parser.add_argument('epochs', type=int, required=False, default=10)
@@ -160,7 +159,6 @@ train_parser.add_argument('batch_size', type=int, required=False, default=16)
 train_parser.add_argument('weight_decay', type=float, required=False, default=1e-4)
 train_parser.add_argument('unfreeze_last_block', type=str, required=False, default="false",
                           help="true/false (case-insensitive)")
-
 
 del_parser = fewshot_ns.parser()
 del_parser.add_argument('name', type=str, required=True, help='Profile name to delete')
@@ -223,8 +221,85 @@ def _serialize_for_response(host, filename, seg_filename, matched_segment_image_
     ]
     merged_matches_url = f"{host}/{merged_matches_path}" if merged_matches_path else None
     return image_url, segmentation_url, matched_segment_urls, matched_segments, merged_matches_url
+# Add these utility functions to routes.py
 
-# (No auto-fallback helper: we enforce strict match between selected profile and item_type.)
+def check_profile_status(profile_name: str):
+    """
+    Check if a profile exists and is trained
+    """
+    
+    profile_dir = os.path.join(fs_mgr.root, profile_name)
+    
+    exists = os.path.exists(profile_dir)
+    trained = has_checkpoint(profile_name)
+    has_images = False
+    
+    if exists:
+        # Check if profile has images by looking at exemplar map
+        exmap = fs_mgr.get_exemplar_map(profile_name) or {}
+        has_images = any(len(paths) > 0 for paths in exmap.values())
+    
+    return {
+        'profile_exists': exists,
+        'has_images': has_images,
+        'is_trained': trained,
+        'profile_path': profile_dir
+    }
+
+def train_profile_from_images(profile_name: str):
+    """
+    Train a few-shot model from images in a profile folder
+    """
+    
+    # Get the exemplar map from the profile
+    exmap = fs_mgr.get_exemplar_map(profile_name) or {}
+    
+    if not exmap:
+        raise ValueError(f"No exemplars found in profile: {profile_name}")
+    
+    # Count total images
+    total_images = sum(len(paths) for paths in exmap.values())
+    if total_images == 0:
+        raise ValueError(f"No images found in profile: {profile_name}")
+    
+    # Train the model with optimized parameters
+    cfg = TrainConfig(
+        epochs=20,  # Increased for better fine-tuning
+        lr=1e-4,    # Lower learning rate
+        batch_size=8,
+        unfreeze_last_block=True,  # Unfreeze last layers
+        weight_decay=1e-4
+    )
+    
+    result = train_resnet_head(profile_name, exmap, cfg)
+    
+    return result is not None
+def _resolve_profile_from_item(item_type: str) -> str | None:
+    """Return existing profile name that equals item_type (case-insensitive), or None."""
+    try:
+        it = (item_type or "").strip().lower()
+        for name in fs_mgr.list_profiles() or []:
+            if (name or "").strip().lower() == it:
+                # Check if this profile has images and is trained
+                status = check_profile_status(name)
+                if status['has_images'] and status['is_trained']:
+                    return name
+                elif status['has_images'] and not status['is_trained']:
+                    # Auto-train if images exist but no checkpoint
+                    try:
+                        if train_profile_from_images(name):
+                            return name
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return None
+
+def _profile_has_trained_checkpoint(name: str) -> bool:
+    try:
+        return fs_mgr.has_resnet_checkpoint(name)
+    except Exception:
+        return False
 
 # -------------------------
 # Counting: Batch endpoint
@@ -252,55 +327,28 @@ class BatchCountResource(Resource):
                 'max_masks': args.get('max_masks'),
             }
             mode = args.get('mode') or 'basic'
-            few_shot_profile = args.get('few_shot_profile')
-
-            # In strict mode, advanced must include a few_shot_profile; otherwise relax and fallback to zero-shot
-            if STRICT_FS_ALIGNMENT:
-                if (mode or '').lower() == 'advanced' and not (few_shot_profile or '').strip():
-                    return {'error': 'few_shot_profile is required when mode=advanced'}, 400
+            few_shot_profile = (args.get('few_shot_profile') or '').strip()
 
             if not image_files:
                 return {'error': 'Missing item_type or images'}, 400
 
-            # Advanced-mode guard: profile-name alignment.
-            # If selected profile name doesn't match item_type, try to switch to a profile named item_type.
-            # If none exists, return 428 so frontend redirects to create that profile.
-            profile_auto_switched = False
-            profile_switched_from = None
-            profile_switched_to = None
-            profile_switch_message = None
-
-            if (mode or '').lower() == 'advanced' and few_shot_profile and item_type:
-                prof_lc = (few_shot_profile or '').strip().lower()
-                it_lc = (item_type or '').strip().lower()
-                if prof_lc != it_lc:
-                    try:
-                        target = None
-                        for name in fs_mgr.list_profiles() or []:
-                            if (name or '').strip().lower() == it_lc:
-                                target = name
-                                break
-                        if target:
-                            profile_auto_switched = True
-                            profile_switched_from = few_shot_profile
-                            profile_switched_to = target
-                            few_shot_profile = target
-                            profile_switch_message = (
-                                f"Selected profile '{profile_switched_from}' doesn't match item_type '{item_type}'. "
-                                f"Switching to profile '{profile_switched_to}'."
-                            )
-                        else:
-                            if STRICT_FS_ALIGNMENT:
-                                return {
-                                    'ok': False,
-                                    'action': 'needs_profile_samples',
-                                    'message': f'Profile for item "{item_type}" does not exist. Please create it and upload samples.',
-                                    'profile': item_type,
-                                    'item_type': item_type,
-                                }, 428
-                    except Exception:
-                        # If fs_mgr fails, continue without guard
-                        pass
+            # Advanced flow (NO profile required from client)
+            if (mode or '').lower() == 'advanced':
+                if not item_type:
+                    return {'error': 'item_type is required in advanced mode'}, 400
+                # If client didn't provide a profile, derive from item_type
+                if not few_shot_profile:
+                    resolved = _resolve_profile_from_item(item_type)
+                    if not resolved or not _profile_has_trained_checkpoint(resolved):
+                        return {
+                            'ok': False,
+                            'action': 'needs_profile_samples',
+                            'message': "I'm not able to recognize this image yet. Please upload sample images for training.",
+                            'profile': item_type,
+                            'item_type': item_type,
+                            'hold_ms': 10000
+                        }, 428
+                    few_shot_profile = resolved
 
             results = []
             for image_file in image_files:
@@ -323,7 +371,7 @@ class BatchCountResource(Resource):
                         item_type,
                         mode=mode,
                         sam_params=sam_params,
-                        few_shot_profile=few_shot_profile
+                        few_shot_profile=few_shot_profile or None
                     )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Model error: {str(e)}'})
@@ -385,15 +433,7 @@ class BatchCountResource(Resource):
                     'fs_debug': result.get('fs_debug')
                 })
 
-            return {
-                'results': results,
-                **({
-                    'profile_auto_switched': profile_auto_switched,
-                    'profile_switched_from': profile_switched_from,
-                    'profile_switched_to': profile_switched_to,
-                    'profile_switch_message': profile_switch_message,
-                } if (mode or '').lower() == 'advanced' else {})
-            }, 200
+            return {'results': results}, 200
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -426,54 +466,26 @@ class CountResource(Resource):
                 'max_masks': args.get('max_masks'),
             }
             mode = args.get('mode') or 'basic'
-            few_shot_profile = args.get('few_shot_profile')
+            few_shot_profile = (args.get('few_shot_profile') or '').strip()
 
-            # Enforce required item_type for this route
+            # Enforce required item_type
             if not item_type:
                 return {'error': 'Missing item_type'}, 400
 
-            # In strict mode, advanced must include a few_shot_profile; otherwise relax and fallback to zero-shot
-            if STRICT_FS_ALIGNMENT:
-                if (mode or '').lower() == 'advanced' and not (few_shot_profile or '').strip():
-                    return {'error': 'few_shot_profile is required when mode=advanced'}, 400
-
-            # Advanced-mode guard: profile-name alignment for single upload
-            profile_auto_switched = False
-            profile_switched_from = None
-            profile_switched_to = None
-            profile_switch_message = None
-
-            if (mode or '').lower() == 'advanced' and few_shot_profile and item_type:
-                prof_lc = (few_shot_profile or '').strip().lower()
-                it_lc = (item_type or '').strip().lower()
-                if prof_lc != it_lc:
-                    try:
-                        target = None
-                        for name in fs_mgr.list_profiles() or []:
-                            if (name or '').strip().lower() == it_lc:
-                                target = name
-                                break
-                        if target:
-                            profile_auto_switched = True
-                            profile_switched_from = few_shot_profile
-                            profile_switched_to = target
-                            few_shot_profile = target
-                            profile_switch_message = (
-                                f"You selected wrong profile '{profile_switched_from}'. "
-                                f"Your image contains the '{item_type}' profile, switching to '{profile_switched_to}'."
-                            )
-                        else:
-                            if STRICT_FS_ALIGNMENT:
-                                return {
-                                    'ok': False,
-                                    'action': 'needs_profile_samples',
-                                    'message': f'Profile for item "{item_type}" does not exist. Please create it and upload samples.',
-                                    'profile': item_type,
-                                    'item_type': item_type,
-                                }, 428
-                    except Exception:
-                        # If fs_mgr fails, continue without guard
-                        pass
+            # Advanced flow (NO profile required from client)
+            if (mode or '').lower() == 'advanced':
+                if not few_shot_profile:
+                    resolved = _resolve_profile_from_item(item_type)
+                    if not resolved or not _profile_has_trained_checkpoint(resolved):
+                        return {
+                            'ok': False,
+                            'action': 'needs_profile_samples',
+                            'message': "I'm not able to recognize this image yet. Please upload sample images for training.",
+                            'profile': item_type,
+                            'item_type': item_type,
+                            'hold_ms': 10000
+                        }, 428
+                    few_shot_profile = resolved
 
             if not image_file or not getattr(image_file, 'filename', ''):
                 return {'error': 'No image uploaded'}, 400
@@ -497,7 +509,7 @@ class CountResource(Resource):
                     item_type,
                     mode=mode,
                     sam_params=sam_params,
-                    few_shot_profile=few_shot_profile
+                    few_shot_profile=few_shot_profile or None
                 )
                 
             except Exception as e:
@@ -576,12 +588,6 @@ class CountResource(Resource):
                 'matched_segments': matched_segments,
                 'matched_segments_merged_url': merged_matches_url,
                 'fs_debug': result.get('fs_debug'),
-                **({
-                    'profile_auto_switched': profile_auto_switched,
-                    'profile_switched_from': profile_switched_from,
-                    'profile_switched_to': profile_switched_to,
-                    'profile_switch_message': profile_switch_message,
-                } if (mode or '').lower() == 'advanced' else {})
             }, 200
         except Exception as e:
             import traceback
@@ -594,8 +600,6 @@ def calculate_count_metrics(predicted, actual):
     precision = min(predicted / max(actual, 1), 1.0)
     recall = min(actual / max(predicted, 1), 1.0)
     return round(accuracy, 4), round(precision, 4), round(recall, 4)
-
-
 
 # -----------------------
 # Correction endpoint
@@ -614,18 +618,18 @@ class CorrectResource(Resource):
             data = request.get_json() or {}
             if not data or 'result_id' not in data or 'correct_count' not in data:
                 return {"error": "Missing result_id or correct_count"}, 400
+            from models.db import results_collection, update_correction
             result_id = data.get('result_id')
             try:
-               correct_count = int(data.get('correct_count'))
+                correct_count = int(data.get('correct_count'))
             except (TypeError, ValueError):
-              return {"error": "Invalid correct_count"}, 400
+                return {"error": "Invalid correct_count"}, 400
             if results_collection is None:
-              return {"error": "Database error"}, 500
+                return {"error": "Database error"}, 500
 
             original_result = results_collection.find_one({'result_id': result_id})
             if not original_result:
                 return {'error': 'Result not found'}, 404
-
 
             detected_count = int(original_result.get('model_count', 0))
             count_confidence = original_result.get('count_confidence', 0.0)
@@ -638,16 +642,11 @@ class CorrectResource(Resource):
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
 
-            # --- Compute model metrics based on correction ---
-
-
             resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)
-            print(detected_count, correct_count)
             model_metrics["resnet50"]["accuracy"].append(resnet_acc)
             model_metrics["resnet50"]["precision"].append(resnet_prec)
             model_metrics["resnet50"]["recall"].append(resnet_rec)
 
-            
             sam_acc, sam_prec, sam_rec = calculate_count_metrics(len(matched_segment_filenames), correct_count)
             sam_prec = min(1.0, len(matched_segment_filenames) / max(segments, 1))
             sam_rec = min(1.0, len(matched_segment_filenames) / max(len(labels), 1))
@@ -655,18 +654,12 @@ class CorrectResource(Resource):
             model_metrics["sam"]["precision"].append(round(sam_prec, 4))
             model_metrics["sam"]["recall"].append(round(sam_rec, 4))
 
-            # Zero-shot classifier (count-based)
             zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)
             model_metrics["zero_shot"]["accuracy"].append(zs_acc)
             model_metrics["zero_shot"]["precision"].append(zs_prec)
             model_metrics["zero_shot"]["recall"].append(zs_rec)
-            print(zs_acc,sam_acc,resnet_acc)
-            x = (zs_acc + sam_acc + resnet_acc) / 3
 
-            # Compute average metrics
             averages = compute_average_metrics()
-
-            # Update Prometheus gauges
             ACCURACY.set(averages["accuracy"])
             PRECISION.set(averages["precision"])
             RECALL.set(averages["recall"])
@@ -684,26 +677,112 @@ class CorrectResource(Resource):
             traceback.print_exc()
             return {'error': f'Unexpected error: {str(e)}'}, 500
 
-
 # -----------------------
 # Auto test generator (single route)
 # -----------------------
-from flask import jsonify
-from auto_test_gen import run_batch_tests
+@fewshot_ns.route('/auto_generate_exemplars')
+class FewShotAutoGenerate(Resource):
+    def post(self):
+        """
+        Generate images via the image API, add them as exemplars to a profile, and optionally train.
 
-@count_ns.route('/auto_generate')
-class AutoGenerateResource(Resource):
-    def get(self):
-        """Automatically generate images, run count_objects, save results, and return them."""
+        JSON body:
+        - name (required), label (required)
+        - count (default 5), instances_per_image (default 1)
+        - background (default neutral), width/height (default 512)
+        - rotate/blur/noise (optional; default False)
+        - quality: "standard" | "high" | "ultra"
+        - trainNow: bool (default true)
+        """
+        from auto_test_gen import generate_exemplars_for_label as _gen_exemplars
         try:
-            user_id = request.args.get("user_id")
-            host_url = request.host_url
-            results = run_batch_tests(num_tests=5, max_objects=5, user_id=user_id, host_url=host_url)
-            return {"results": results}, 200 
+            if not os.getenv("AI_IMAGE_API_KEY"):
+                return {"ok": False, "error": "Server missing AI_IMAGE_API_KEY. Ask admin to set it."}, 500
+
+            payload = request.get_json(silent=True) or {}
+            name = (payload.get('name') or '').strip()
+            label = (payload.get('label') or '').strip()
+            if not name or not label:
+                return {"ok": False, "error": "'name' and 'label' are required"}, 400
+
+            count = int(payload.get('count') or 5)
+            instances_per_image = int(payload.get('instances_per_image') or 1)
+            background = payload.get('background') or 'a neutral studio background'
+            width = int(payload.get('width') or 512)
+            height = int(payload.get('height') or 512)
+            rotate = bool(payload.get('rotate') or False)
+            blur   = bool(payload.get('blur')   or False)
+            noise  = bool(payload.get('noise')  or False)
+
+            blur_sigma = float(payload.get('blur_sigma') or 2.0)
+            noise_level = int(payload.get('noise_level') or 30)
+            quality = (payload.get('quality') or 'high').lower()
+
+            train_now = payload.get('trainNow')
+            train_now = True if train_now is None else bool(train_now)
+
+            # Ensure profile exists
+            try:
+                fs_mgr.create_profile(name)
+            except TypeError:
+                fs_mgr.create_profile(name, encoder='resnet50', temperature=0.0, threshold=0.0)
+            except Exception:
+                pass
+
+            # Generate
+            try:
+                saved_paths = _gen_exemplars(
+                    profile=name,
+                    label=label,
+                    count=count,
+                    background=background,
+                    size=(width, height),
+                    instances_per_image=instances_per_image,
+                    rotate=rotate, blur=blur, noise=noise,
+                    blur_sigma=blur_sigma, noise_level=noise_level,
+                    quality=quality,
+                )
+            except Exception as gen_err:
+                return {"ok": False, "error": f"Image generation failed: {gen_err}"}, 502
+
+            ok = fs_mgr.add_exemplars(name, label, saved_paths)
+
+            train_payload = None
+            if train_now:
+                try:
+                    train_payload = fs_mgr.train_resnet(
+                        name=name, epochs=10, lr=1e-3, batch_size=16, weight_decay=1e-4, unfreeze_last_block=False
+                    )
+                except Exception as train_err:
+                    return {
+                        'ok': bool(ok),
+                        'profile': name,
+                        'label': label,
+                        'generated': _abs_list_to_urls(saved_paths),
+                        'train': {'ok': False, 'error': str(train_err)}
+                    }, 200
+
+            return {
+                'ok': bool(ok),
+                'profile': name,
+                'label': label,
+                'generated': _abs_list_to_urls(saved_paths),
+                **({'train': train_payload} if train_payload else {}),
+            }, 200
+
         except Exception as e:
             import traceback
             traceback.print_exc()
-            return {"error": str(e)}, 500
+            return {"ok": False, "error": str(e)}, 500
+
+def _abs_list_to_urls(abs_paths):
+    host = request.host_url.rstrip('/')
+    out = []
+    for p in (abs_paths or []):
+        rel = _as_upload_url(p)
+        if rel:
+            out.append(host + rel)
+    return out
 
 # -----------------------
 # Prometheus
@@ -789,7 +868,7 @@ class PreviousResultsResource(Resource):
         return {'results': payload}, 200
 
 # -----------------------
-# Few-shot endpoints (ENCODER/CLIP REMOVED)
+# Few-shot endpoints
 # -----------------------
 @fewshot_ns.route('/create')
 class FewShotCreate(Resource):
@@ -797,11 +876,9 @@ class FewShotCreate(Resource):
     def post(self):
         args = create_parser.parse_args()
         name = args['name']
-        # call with minimal args; if the manager requires old args, fall back with safe defaults
         try:
             fs_mgr.create_profile(name)
         except TypeError:
-            # Backward-compat for older FewShotManager signature
             fs_mgr.create_profile(name, encoder='resnet50', temperature=0.0, threshold=0.0)
         return {'created': True, 'profile': name}, 201
 
@@ -844,7 +921,6 @@ class FewShotAddExemplars(Resource):
     @fewshot_ns.expect(multi_add_parser)
     @fewshot_ns.doc(consumes=['multipart/form-data'])
     def post(self):
-        # same logic as /add_exemplar
         name  = request.form.get('name')
         label = request.form.get('label')
         if not name or not label:
@@ -883,28 +959,39 @@ class FewShotTrainResNet(Resource):
             if not name:
                 return {'error': "Missing 'name' parameter"}, 400
 
+            # Check if profile exists and has images
+            profile_status = check_profile_status(name)
+            if not profile_status['profile_exists']:
+                return {'error': f"Profile '{name}' does not exist"}, 404
+            if not profile_status['has_images']:
+                return {'error': f"Profile '{name}' has no training images"}, 400
+
             def _tobool(v: str) -> bool:
                 return str(v).lower() in ("1", "true", "yes", "y", "on")
 
-            payload = fs_mgr.train_resnet(
-                name=name,
-                epochs=int(args.get('epochs') or 10),
-                lr=float(args.get('lr') or 1e-3),
-                batch_size=int(args.get('batch_size') or 16),
-                weight_decay=float(args.get('weight_decay') or 1e-4),
-                unfreeze_last_block=_tobool(args.get('unfreeze_last_block', "false")),
-            )
-            return {"ok": True, **payload}, 200
+            # Get images from the profile
+            exmap = fs_mgr.get_exemplar_map(name) or {}
+            if not exmap:
+                return {'error': f"No exemplars found for profile '{name}'"}, 400
+
+            # Train the model
+            success = train_profile_from_images(name)
+            
+            if success:
+                return {
+                    "ok": True, 
+                    "message": f"Successfully trained profile '{name}'",
+                    "profile": name,
+                    "classes": list(exmap.keys()),
+                    "image_count": sum(len(paths) for paths in exmap.values())
+                }, 200
+            else:
+                return {"ok": False, "error": "Training failed"}, 400
 
         except Exception as e:
-            # Make 500s actionable:
             import traceback
             traceback.print_exc()
-            return {
-                "ok": False,
-                "error": str(e)
-            }, 400
-
+            return {"ok": False, "error": str(e)}, 400
 
 @fewshot_ns.route('/list')
 class FewShotList(Resource):
@@ -914,7 +1001,6 @@ class FewShotList(Resource):
 @fewshot_ns.route('/labels')
 class FewShotLabels(Resource):
     def get(self):
-        # Combine built-in canonical labels with any labels found across profiles
         try:
             from models.model import CANONICAL_ALIASES
         except Exception:
@@ -930,7 +1016,6 @@ class FewShotLabels(Resource):
                         discovered.add(ln)
         except Exception:
             pass
-        # Merge and sort unique labels
         merged = sorted({*(l.lower() for l in builtin), *(l.lower() for l in discovered)})
         return {'labels': merged}, 200
 
@@ -943,7 +1028,6 @@ class FewShotDelete(Resource):
         return {'deleted': args['name']}, 200
 
 def _as_upload_url(abs_path: str) -> str | None:
-    """Convert an absolute path under UPLOAD_FOLDER into '/uploads/relpath'."""
     try:
         rel = os.path.relpath(os.path.abspath(abs_path), start=UPLOAD_FOLDER)
     except ValueError:
@@ -971,3 +1055,131 @@ class FewShotExemplars(Resource):
                 if url_path:
                     items.append({"label": label, "url": f"{host}{url_path}"})
         return {"profile": name, "exemplars": items}, 200
+@fewshot_ns.route('/status/<profile_name>')
+class FewShotStatus(Resource):
+    def get(self, profile_name):
+        try:
+            status = check_profile_status(profile_name)
+            exemplars = fs_mgr.get_exemplar_map(profile_name) or {}
+            
+            # Count images per label
+            label_counts = {}
+            for label, paths in exemplars.items():
+                label_counts[label] = len(paths)
+            
+            return {
+                'profile': profile_name,
+                'status': status,
+                'label_counts': label_counts,
+                'total_images': sum(label_counts.values())
+            }, 200
+        except Exception as e:
+            return {'error': f'Failed to get status: {str(e)}'}, 500
+        
+@fewshot_ns.route('/test_inference/<profile_name>')
+class FewShotTestInference(Resource):
+    @fewshot_ns.doc(consumes=['multipart/form-data'])
+    def post(self, profile_name):
+        """Test inference on a sample image"""
+        try:
+            if 'image' not in request.files:
+                return {'error': 'No image provided'}, 400
+                
+            image_file = request.files['image']
+            if not image_file or not image_file.filename:
+                return {'error': 'No valid image file'}, 400
+                
+            # Save the image
+            filename = _unique_filename(image_file.filename)
+            image_path = os.path.join(app.config['UPLOAD_FOLDER'], filename)
+            image_file.save(image_path)
+            
+            # Run inference
+            from models.model import count_objects
+            result = count_objects(
+                image_path=image_path,
+                item_type=profile_name,
+                few_shot_profile=profile_name
+            )
+            
+            # Clean up the temporary file
+            try:
+                os.remove(image_path)
+            except:
+                pass
+            
+            return {
+                'profile': profile_name,
+                'result': result
+            }, 200
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {'error': str(e)}, 500
+
+@fewshot_ns.route('/debug_predictions/<profile_name>')
+class FewShotDebugPredictions(Resource):
+    def get(self, profile_name):
+        """Get raw predictions from the model on training images"""
+        try:
+            from models.resnet_fewshot import ResNetFewShotInfer
+            infer = ResNetFewShotInfer(profile_name)
+            
+            # Get some test images from the profile
+            exmap = fs_mgr.get_exemplar_map(profile_name) or {}
+            test_results = []
+            
+            for label, paths in exmap.items():
+                if paths:
+                    # Test the first few images for each label
+                    for i, image_path in enumerate(paths[:3]):  # Test up to 3 images per label
+                        try:
+                            if not os.path.exists(image_path):
+                                test_results.append({
+                                    'image': os.path.basename(image_path),
+                                    'error': 'File not found'
+                                })
+                                continue
+                                
+                            img = Image.open(image_path).convert("RGB")
+                            predictions = infer.predict_labels([img])
+                            
+                            if predictions:
+                                predicted_label, confidence = predictions[0]
+                                test_results.append({
+                                    'image': os.path.basename(image_path),
+                                    'expected_label': label,
+                                    'predicted_label': predicted_label,
+                                    'confidence': confidence,
+                                    'correct': (predicted_label.lower() == label.lower()),
+                                    'path': image_path
+                                })
+                            else:
+                                test_results.append({
+                                    'image': os.path.basename(image_path),
+                                    'error': 'No prediction returned'
+                                })
+                                
+                        except Exception as e:
+                            test_results.append({
+                                'image': os.path.basename(image_path),
+                                'error': f'Prediction failed: {str(e)}'
+                            })
+            
+            # Calculate accuracy
+            correct_predictions = [r for r in test_results if r.get('correct')]
+            accuracy = len(correct_predictions) / len(test_results) if test_results else 0
+            
+            return {
+                'profile': profile_name,
+                'accuracy': accuracy,
+                'total_tests': len(test_results),
+                'correct_predictions': len(correct_predictions),
+                'test_results': test_results
+            }, 200
+            
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            return {'error': str(e)}, 500

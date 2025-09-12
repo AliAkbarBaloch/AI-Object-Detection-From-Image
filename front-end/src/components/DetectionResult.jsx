@@ -432,12 +432,22 @@ const DetectionResult = ({ result }) => {
                         </Box>
                       </Box>
                     ) : (
-                      <Typography
-                        variant="body2"
-                        sx={{ color: "#777", textAlign: "center", width: "100%" }}
-                      >
-                        No matched segments
-                      </Typography>
+                      <Box sx={{ px: 2, textAlign: "center", color: "#555" }}>
+                        {String(res.inference_mode || res.model_name).startsWith("zero-shot") && (counter ?? 0) > 0 ? (
+                          <>
+                            <Typography variant="body2" sx={{ fontWeight: 600, color: "#333" }}>
+                              Matched segments not available for this zero-shot result.
+                            </Typography>
+                            <Typography variant="caption" sx={{ color: "#777" }}>
+                              The model counted {counter} item(s), but per-segment crops weren’t saved.
+                            </Typography>
+                          </>
+                        ) : (
+                          <Typography variant="body2" sx={{ color: "#777" }}>
+                            No matched segments
+                          </Typography>
+                        )}
+                      </Box>
                     )}
                   </Box>
 

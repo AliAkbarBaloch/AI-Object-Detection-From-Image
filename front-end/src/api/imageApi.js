@@ -49,11 +49,10 @@ export const trainFewShotProfile = async ({ name, epochs, lr, batch_size, weight
 };
 
 // ---------- Counting APIs ----------
-// Advanced options helper: append only if defined
 const appendAdvancedParams = (formData, opts = {}) => {
   const {
     mode, // "basic" | "advanced"
-    few_shot_profile,
+    // NOTE: few_shot_profile intentionally not used anymore — backend derives from item_type
     points_per_side,
     pred_iou_thresh,
     stability_score_thresh,
@@ -62,7 +61,6 @@ const appendAdvancedParams = (formData, opts = {}) => {
   } = opts || {};
 
   if (mode) formData.append("mode", mode);
-  if (few_shot_profile) formData.append("few_shot_profile", few_shot_profile);
   if (points_per_side !== undefined && points_per_side !== null) formData.append("points_per_side", String(points_per_side));
   if (pred_iou_thresh !== undefined && pred_iou_thresh !== null) formData.append("pred_iou_thresh", String(pred_iou_thresh));
   if (stability_score_thresh !== undefined && stability_score_thresh !== null) formData.append("stability_score_thresh", String(stability_score_thresh));
@@ -70,7 +68,6 @@ const appendAdvancedParams = (formData, opts = {}) => {
   if (max_masks !== undefined && max_masks !== null) formData.append("max_masks", String(max_masks));
 };
 
-// Batch upload for multiple images
 export const uploadImagesBatch = async (files, itemType, advancedOpts = {}) => {
   const user_id = localStorage.getItem("user_id");
   if (!user_id) {
@@ -134,6 +131,14 @@ export const getPreviousResults = async () => {
     throw new Error("User is not logged in");
   }
   const { data } = await api.get(`/Auth/previous-results?user_id=${user_id}`, {
+    headers: { "Content-Type": "application/json" },
+  });
+  return data;
+};
+
+// ---------- Auto-generate exemplars API ----------
+export const autoGenerateAndTrain = async (payload) => {
+  const { data } = await api.post("/FewShot/auto_generate_exemplars", payload, {
     headers: { "Content-Type": "application/json" },
   });
   return data;

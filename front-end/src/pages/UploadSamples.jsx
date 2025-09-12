@@ -18,7 +18,8 @@ import {
   addFewShotExemplars,
   createFewShotProfile,
   trainFewShotProfile,
-  listAllLabels
+  listAllLabels,
+  autoGenerateAndTrain,
 } from "../api/imageApi";
 
 const useQuery = () => new URLSearchParams(useLocation().search);
@@ -32,15 +33,21 @@ const UploadSamples = () => {
   const navigate = useNavigate();
   const { enqueueSnackbar } = useSnackbar();
 
-  const initialProfile = (query.get("profile") || "").trim();
+  // we now use only label; profile name = label
   const initialItemType = (query.get("item_type") || "").trim();
 
-  const [profile, setProfile] = useState(initialProfile);
   const [label, setLabel] = useState(initialItemType);
   const [files, setFiles] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // label suggestions (merge server + local + defaults)
+  // Auto-generate params
+  const [genCount, setGenCount] = useState(4);
+  const [instancesPerImage, setInstancesPerImage] = useState(1);
+  const [background, setBackground] = useState("a neutral studio background");
+  const [width, setWidth] = useState(512);
+  const [height, setHeight] = useState(512);
+
+  // label suggestions
   const [labelOptions, setLabelOptions] = useState(DEFAULT_LABELS);
 
   useEffect(() => {
@@ -49,7 +56,8 @@ const UploadSamples = () => {
         const fromServer = await listAllLabels();
         const fromLocal = JSON.parse(localStorage.getItem("custom_labels") || "[]");
         const merged = Array.from(
-          new Set([ ...DEFAULT_LABELS,
+          new Set([
+            ...DEFAULT_LABELS,
             ...(Array.isArray(fromServer) ? fromServer : []),
             ...(Array.isArray(fromLocal) ? fromLocal : []),
           ])
@@ -62,22 +70,23 @@ const UploadSamples = () => {
     })();
   }, []);
 
-  const canProceed = useMemo(() => !!(profile && label && files.length > 0), [profile, label, files]);
+  const canProceed = useMemo(() => !!(label && files.length > 0), [label, files]);
+  const canGenerate = useMemo(() => !!(label && genCount > 0 && width > 0 && height > 0 && instancesPerImage > 0), [label, genCount, width, height, instancesPerImage]);
 
   const handleCreateUploadTrain = async () => {
-    const name = (profile || "").trim();
     const lab = (label || "").trim();
-    if (!name || !lab || files.length === 0) {
-      enqueueSnackbar("Provide profile, label, and at least one image", { variant: "warning" });
+    if (!lab || files.length === 0) {
+      enqueueSnackbar("Provide label and at least one image", { variant: "warning" });
       return;
     }
     try {
       setLoading(true);
-      // 1) Create the profile folder and mandatory files
-      await createFewShotProfile({ name });
 
-      // 2) Upload exemplars for this label
-      await addFewShotExemplars({ name, label: lab, files });
+      // Profile name = label
+      await createFewShotProfile({ name: lab });
+
+      // Upload exemplars for this label (profile = label)
+      await addFewShotExemplars({ name: lab, label: lab, files });
 
       // cache label locally so item-type options include it immediately
       try {
@@ -87,10 +96,10 @@ const UploadSamples = () => {
         }
       } catch {}
 
-      enqueueSnackbar(`Profile created and added ${files.length} image${files.length>1?'s':''} to "${lab}"`, { variant: "success" });
+      enqueueSnackbar(`Profile "${lab}" created & added ${files.length} image${files.length>1?'s':''}`, { variant: "success" });
 
-      // 3) Train now
-      const train = await trainFewShotProfile({ name });
+      // Train now
+      const train = await trainFewShotProfile({ name: lab });
       if (train?.ok === false) {
         throw new Error(train?.error || "Training failed");
       }
@@ -111,10 +120,10 @@ const UploadSamples = () => {
 
   return (
     <Box sx={{ width: "100%", display: "flex", justifyContent: "center", py: 2 }}>
-      <Card
+  <Card
         sx={{
           width: "100%",
-          maxWidth: 800,
+  maxWidth: 1280,
           mx: "auto",
           backgroundColor: "#f5f5f7",
           color: "#111",
@@ -133,42 +142,18 @@ const UploadSamples = () => {
             Upload Sample Images
           </Typography>
           <Typography variant="body2" sx={{ color: "#555", mb: 2 }}>
-            Add labeled examples to your few-shot profile to improve recognition.
+            Add labeled examples to create a few-shot profile. The profile name will match the label.
           </Typography>
 
           <Grid container spacing={2}>
-            {/* Profile name */}
-            <Grid item xs={12}>
-              <TextField
-                label="Profile name"
-                value={profile}
-                onChange={(e) => setProfile(e.target.value)}
-                helperText="A new profile will be created if it doesn't exist"
-                fullWidth
-                sx={{
-                  "& .MuiOutlinedInput-root": {
-                    background: "#f9f9f9",
-                    borderRadius: 2,
-                    "& fieldset": { borderColor: "#ccc" },
-                    "&:hover fieldset": { borderColor: "#21cbf3" },
-                    "&.Mui-focused fieldset": {
-                      borderColor: "#21cbf3",
-                      boxShadow: "0 0 8px rgba(33,203,243,0.3)",
-                    },
-                  },
-                }}
-              />
-            </Grid>
-
             {/* Label (Autocomplete) */}
             <Grid item xs={12}>
               <Autocomplete
-                // 1) Force the component itself to stretch
+                fullWidth
                 sx={{
                   display: "block",
-                  width: 160, // == 100%
-                  // last-resort if your theme locks width: 300px
-                  // width: "100% !important",
+                  width: "100%",
+                  minWidth: { xs: "100%", sm: 600, md: 900 },
                   "& .MuiOutlinedInput-root": {
                     background: "#f9f9f9",
                     borderRadius: 2,
@@ -186,18 +171,18 @@ const UploadSamples = () => {
                 value={label || null}
                 onChange={(_, newValue) => setLabel((newValue || "").trim())}
                 onInputChange={(_, newInput) => setLabel((newInput || "").trim())}
-                ListboxProps={{ style: { maxHeight: 140, overflowY: "auto", marginTop: 10 } }}
+                ListboxProps={{ style: { maxHeight: 240, overflowY: "auto", marginTop: 10 } }}
                 renderInput={(params) => (
                   <TextField
                     {...params}
-                    // 2) Also make the input full width
                     fullWidth
-                    label="Label"
+                    label="Label / Profile Name"
                     placeholder="Select or type a label (e.g., dog)"
                   />
                 )}
               />
             </Grid>
+
             {/* File Upload */}
             <Grid item xs={12}>
               <Button
@@ -207,7 +192,9 @@ const UploadSamples = () => {
                 startIcon={<CloudUploadIcon />}
                 sx={{
                   py: 1.8,
-                  fontWeight: 700,
+                  fontWeight: 800,
+                  fontSize: '1rem',
+                  minHeight: 56,
                   background: "linear-gradient(135deg,#7b1fa2,#512da8)",
                   transition: "all 0.3s ease",
                   "&:hover": {
@@ -273,19 +260,97 @@ const UploadSamples = () => {
                   },
                 }}
               >
-                {loading ? "Processing..." : "Create profile, Upload & Train"}
+                {loading ? "Processing..." : "Create (by label), Upload & Train"}
               </Button>
+            </Grid>
 
-              <Button variant="outlined" onClick={() => navigate("/home")} fullWidth sx={{ fontWeight: 700, py: 1.4 }}>
-                Back to Home
-              </Button>
+            {/* Separator title for auto-generate section */}
+            <Grid item xs={12}>
+              <Typography align="center" sx={{ fontWeight: 800, py: 1.4 }}>
+                Or: Auto Generate & Train
+              </Typography>
+            </Grid>
+
+            <Grid item xs={12}><Divider /></Grid>
+
+            {/* Auto-Generate Controls */}
+            {/* <Grid item xs={12}>
+              <Typography variant="h6" sx={{ fontWeight: 700, mb: 1 }}>Or: Auto Generate & Train</Typography>
+            </Grid> */}
+            <Grid item xs={12} sm={6}>
+              <TextField label="How many images" type="number" value={genCount} onChange={(e)=>setGenCount(parseInt(e.target.value||"0",10))} fullWidth />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField label="Instances per image" type="number" value={instancesPerImage} onChange={(e)=>setInstancesPerImage(parseInt(e.target.value||"0",10))} fullWidth />
+            </Grid>
+            <Grid item xs={12}>
+              <TextField label="Background / Scene" value={background} onChange={(e)=>setBackground(e.target.value)} fullWidth />
+            </Grid>
+            <Grid item xs={6}>
+              <TextField label="Width" type="number" value={width} onChange={(e)=>setWidth(parseInt(e.target.value||"0",10))} fullWidth />
+            </Grid>
+            <Grid item xs={6}>
+              <TextField label="Height" type="number" value={height} onChange={(e)=>setHeight(parseInt(e.target.value||"0",10))} fullWidth />
+            </Grid>
+
+            <Grid item xs={12}>
+              <Box sx={{ display: 'flex', gap: 1 }}>
+                <Button
+                  variant="contained"
+                  disabled={!canGenerate || loading}
+                  onClick={async ()=>{
+                  const lab = (label||"").trim();
+                  if (!lab) {
+                    enqueueSnackbar("Provide label", { variant: "warning" }); return;
+                  }
+                  try {
+                    setLoading(true);
+                    const resp = await autoGenerateAndTrain({
+                      name: lab,        // profile name = label
+                      label: lab,
+                      count: Number(genCount),
+                      instances_per_image: Number(instancesPerImage),
+                      background,
+                      width: Number(width),
+                      height: Number(height),
+                      quality: "ultra",
+                      trainNow: true,
+                    });
+                    if (resp?.ok === false) throw new Error(resp?.error || "Failed to generate");
+                    enqueueSnackbar(`Generated ${Number(genCount)} image(s) and trained "${lab}"`, { variant: "success" });
+                    setTimeout(()=>navigate("/home"), 900);
+                  } catch (e) {
+                    const msg = e?.response?.data?.error || e?.message || "Auto-generate failed";
+                    enqueueSnackbar(String(msg), { variant: "error" });
+                  } finally {
+                    setLoading(false);
+                  }
+                  }}
+                  sx={{
+                    flex: 1.5,
+                    py: 1.6,
+                    fontWeight: 800,
+                    background: "linear-gradient(135deg,#0d9488,#14b8a6)",
+                    boxShadow: "0 8px 22px rgba(13,148,136,0.3)",
+                  }}
+                >
+                  {loading ? "Processing..." : "Generate Images & Train"}
+                </Button>
+                <Button
+                  variant="outlined"
+                  onClick={() => navigate('/home')}
+                  sx={{ flexBasis: 180, fontWeight: 700, py: 1.6 }}
+                >
+                  Back to Home
+                </Button>
+              </Box>
             </Grid>
           </Grid>
 
           <Divider sx={{ my: 2 }} />
 
           <Typography variant="caption" sx={{ color: "#64748b" }}>
-            Tip: You can start training with a single label. Adding more labels later can improve accuracy.
+            Tip: The profile is created using the label text you enter above.
           </Typography>
         </CardContent>
       </Card>

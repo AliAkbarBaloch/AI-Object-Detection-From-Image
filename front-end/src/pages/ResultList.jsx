@@ -424,7 +424,15 @@ const ResultsPage = () => {
                               <Box sx={{ flex: 1, maxWidth: { xs: 260, sm: 360, md: 420 }, display: "flex" }}>
                                 <ThumbnailsWithCaptions items={normalized} cardKey={id} />
                               </Box>
-                            ) : null}
+                            ) : (
+                              <Box sx={{ flex: 1, maxWidth: { xs: 260, sm: 360, md: 420 }, display: "flex", alignItems: "center", justifyContent: "center", p: 1 }}>
+                                {String(result.inference_mode || result.model_name).startsWith("zero-shot") && (result.count ?? result.model_count ?? 0) > 0 ? (
+                                  <Typography variant="caption" sx={{ color: "#666", textAlign: "center" }}>
+                                    Counted {result.count ?? result.model_count} item(s), but no segment tiles are available for this zero-shot run.
+                                  </Typography>
+                                ) : null}
+                              </Box>
+                            )}
                           </Box>
                         )}
 

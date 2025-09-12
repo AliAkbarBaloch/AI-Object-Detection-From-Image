@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { uploadImage, uploadImagesBatch, listFewShotProfiles, createFewShotProfile, listAllLabels } from "../api/imageApi";
+import { uploadImage, uploadImagesBatch, listAllLabels } from "../api/imageApi";
 import {
   Card, CardContent, Button, Typography, Box, TextField, Autocomplete, Chip,
-  Accordion, AccordionSummary, AccordionDetails, Switch, FormControlLabel, Grid
+  Accordion, AccordionSummary, AccordionDetails, Switch, FormControlLabel
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import CloudUploadIcon from "@mui/icons-material/CloudUpload";
@@ -21,33 +21,18 @@ const ImageUpload = ({ setResult }) => {
   const { enqueueSnackbar } = useSnackbar();
   const navigate = useNavigate();
 
-  // Advanced options
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [useAdvanced, setUseAdvanced] = useState(false);
 
-  // Few-shot profiles are normalized to STRING NAMES
-  const [fewShotProfiles, setFewShotProfiles] = useState([]);
-  const [selectedProfile, setSelectedProfile] = useState(null); // string | null
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
-
-  // Few-shot quick create
-  const [newProfileName, setNewProfileName] = useState("");
 
   useEffect(() => {
     (async () => {
       try {
-        const profiles = await listFewShotProfiles();
-        const names =
-          profiles?.map?.((p) => (typeof p === "string" ? p : p?.name)).filter(Boolean) || [];
-        setFewShotProfiles(names);
-      } catch {
-        // ignore
-      }
-      try {
         const labels = await listAllLabels();
         const local = JSON.parse(localStorage.getItem("custom_labels") || "[]");
-        const merged = Array.from(new Set([...
-          DEFAULT_OPTIONS,
+        const merged = Array.from(new Set([
+          ...DEFAULT_OPTIONS,
           ...(Array.isArray(labels) ? labels : []),
           ...(Array.isArray(local) ? local : []),
         ])).sort();
@@ -61,30 +46,13 @@ const ImageUpload = ({ setResult }) => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    // Require profile when advanced is enabled
-    if (useAdvanced) {
-      const prof = typeof selectedProfile === "string" ? selectedProfile.trim() : "";
-      if (!prof) {
-        enqueueSnackbar("Please select a Few-shot profile", { variant: "warning" });
-        return;
-      }
-    }
-    // Always require an item type (backend requires it)
-    const runningFewShot = useAdvanced && typeof selectedProfile === "string" && selectedProfile.trim();
+
     if (!files.length || !itemType) {
       enqueueSnackbar(!files.length ? "Please select at least one image" : "Please select an item type", { variant: "warning" });
       return;
     }
 
-
-    const advancedOpts = useAdvanced
-      ? {
-          mode: "advanced",
-          ...(typeof selectedProfile === "string" && selectedProfile.trim()
-            ? { few_shot_profile: selectedProfile.trim() }
-            : {}),
-        }
-      : {};
+    const advancedOpts = useAdvanced ? { mode: "advanced" } : {};
 
     try {
       setLoading(true);
@@ -95,29 +63,19 @@ const ImageUpload = ({ setResult }) => {
         data = await uploadImagesBatch(files, itemType, advancedOpts);
       }
 
-      // If backend auto-switched the profile, inform the user for at least 5 seconds
-      if (useAdvanced && data) {
-        const switched = data.profile_auto_switched || data?.results?.profile_auto_switched;
-        const msg = data.profile_switch_message;
-        const switchedTo = data.profile_switched_to;
-        if (switched && msg) {
-          enqueueSnackbar(msg, { variant: "info", autoHideDuration: 5000 });
-        }
-        if (switched && typeof switchedTo === "string") {
-          setSelectedProfile(switchedTo);
-        }
-      }
       setResult(data);
-  navigate("/detection-result", { state: { result: data } });
+      navigate("/detection-result", { state: { result: data } });
       enqueueSnackbar("Image(s) uploaded successfully!", { variant: "success" });
     } catch (err) {
       const status = err?.response?.status;
-      // Handle backend directive for missing profile samples
+      // When advanced and model can't find a trained profile for this item_type
       if (status === 428 && err?.response?.data?.action === "needs_profile_samples") {
-        const p = err?.response?.data?.profile || selectedProfile || "";
         const it = err?.response?.data?.item_type || itemType || "";
-        enqueueSnackbar("Oh I am not able to predict this image. Please upload sample images.", { variant: "info" });
-        navigate(`/upload-samples?profile=${encodeURIComponent(p)}&item_type=${encodeURIComponent(it)}`);
+        const msg = err?.response?.data?.message || "I'm not able to recognize this image yet. Please upload sample images for training.";
+        enqueueSnackbar(msg, { variant: "info", autoHideDuration: 10000 });
+        setTimeout(() => {
+          navigate(`/upload-samples?item_type=${encodeURIComponent(it)}`);
+        }, 5000);
         return;
       }
       const serverMsg =
@@ -128,26 +86,6 @@ const ImageUpload = ({ setResult }) => {
       enqueueSnackbar(serverMsg, { variant: "error" });
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleCreateProfile = async () => {
-    const name = (newProfileName || "").trim();
-    if (!name) {
-      enqueueSnackbar("Enter a profile name", { variant: "warning" });
-      return;
-    }
-    try {
-      await createFewShotProfile({ name });
-      const profiles = await listFewShotProfiles();
-      const names =
-        profiles?.map?.((p) => (typeof p === "string" ? p : p?.name)).filter(Boolean) || [];
-      setFewShotProfiles(names);
-      setSelectedProfile(name);
-      setNewProfileName("");
-      enqueueSnackbar("Profile created", { variant: "success" });
-    } catch (e) {
-      enqueueSnackbar("Failed to create profile", { variant: "error" });
     }
   };
 
@@ -253,7 +191,7 @@ const ImageUpload = ({ setResult }) => {
               }}
               options={options}
               freeSolo
-              value={itemType || null}
+              value={itemType || ""}
               onChange={(e, newValue) => setItemType((newValue || "").trim())}
               onInputChange={(e, newInput) => setItemType((newInput || "").trim())}
               ListboxProps={{ style: { maxHeight: 140, overflowY: "auto", marginTop: 10 } }}
@@ -262,7 +200,7 @@ const ImageUpload = ({ setResult }) => {
               )}
             />
 
-            {/* Advanced Options */}
+            {/* Advanced Options (no profile picker anymore) */}
             <Accordion
               expanded={advancedOpen}
               onChange={() => setAdvancedOpen((v) => !v)}
@@ -278,62 +216,24 @@ const ImageUpload = ({ setResult }) => {
                   <Typography sx={{ fontWeight: 700, color: "#1976d2" }}>Advanced Options</Typography>
                   <FormControlLabel
                     control={<Switch checked={useAdvanced} onChange={(e) => setUseAdvanced(e.target.checked)} />}
-                    label="Enable"
+                    label="Use Few-shot (auto)"
                   />
                 </Box>
               </AccordionSummary>
               <AccordionDetails sx={{ py: 0.5, px: 1 }}>
-                {/* Few-shot profile selector */}
-                <Box sx={{ width: '100%' }}>
-                  <Autocomplete
-                    options={fewShotProfiles}
-                    value={selectedProfile || null}
-                    onChange={(e, v) => setSelectedProfile(v || null)}
-                    sx={{ width: '100%' }}
-                    renderInput={(params) => (
-                      <TextField
-                        {...params}
-                        label="Few-shot Profile (optional)"
-                        fullWidth
-                        sx={{
-                          '& .MuiOutlinedInput-root': {
-                            height: 64,
-                            fontSize: 16,
-                            '& .MuiOutlinedInput-input': { py: 1.5 },
-                          },
-                          '& .MuiInputLabel-root': { fontSize: 14 },
-                        }}
-                      />
-                    )}
-                  />
-                </Box>
-
-        {useAdvanced && selectedProfile && (
-                  <Box
-                    sx={{
-          mt: 1,
-          p: 0.75,
-                      borderRadius: 1.5,
-                      bgcolor: "#e3f2fd",
-                      color: "#0d47a1",
-          fontSize: 12,
-                      fontWeight: 700,
-                    }}
-                  >
-          Few-shot enabled — select a profile to classify segments using profile "{selectedProfile}".
-                  </Box>
-                )}
+                <Typography variant="caption" sx={{ color: "#555" }}>
+                  When enabled, we will look for a trained profile named exactly like your <strong>Item Type</strong>.
+                  If none is found, you’ll be prompted to upload sample images.
+                </Typography>
               </AccordionDetails>
             </Accordion>
 
-            {/* Submit + Prev results */}
+            {/* Submit */}
             <Box sx={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center" }}>
               <Button
                 type="submit"
                 variant="contained"
-                disabled={
-                  loading || !itemType || (useAdvanced && !(typeof selectedProfile === "string" && selectedProfile.trim()))
-                }
+                disabled={loading || !itemType}
                 sx={{
                   py: 1.8,
                   background: "linear-gradient(135deg,#1976d2,#21cbf3)",
@@ -350,16 +250,16 @@ const ImageUpload = ({ setResult }) => {
               </Button>
             </Box>
             <Box sx={{ display: "flex", justifyContent: "flex-end", mt: 2 }}>
-              <Button
-                variant="outlined"
-                color="primary"
-                onClick={() => navigate("/results")}
-                fullWidth
-                sx={{ fontWeight: 700, py: 1.4, minWidth: 160 }}
-              >
-                Previous Results
-              </Button>
-            </Box>
+          <Button
+            variant="outlined"
+            color="primary"
+            onClick={() => navigate("/results")}
+            fullWidth
+            sx={{ fontWeight: 700, py: 1.4,marginTop:-3, minWidth: 160 }}
+          >
+            Previous Results
+          </Button>
+        </Box>
 
             {loading && <Loader />}
           </Box>
