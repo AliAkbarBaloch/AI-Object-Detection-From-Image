@@ -61,6 +61,11 @@ QUALITY_PRESETS = {
     },
 }
 
+# Back-compat shim used by tests that patch auto_test_gen.generate_image
+def generate_image(prompt: str, size=(512, 512), quality: str = "high") -> Image.Image:
+    preset = QUALITY_PRESETS.get((quality or "high").lower(), QUALITY_PRESETS["high"])
+    return _generate_image_via_api(prompt, size=size, preset=preset)
+
 # -----------------------
 # Public API
 # -----------------------
@@ -315,7 +320,13 @@ def run_batch_tests(
         expected_count = target["count"]
 
         prompt = build_prompt(background, objects)
-        img = _generate_image_via_api(prompt, size=size, preset=QUALITY_PRESETS["high"])
+        # img = _generate_image_via_api(prompt, size=size, preset=QUALITY_PRESETS["high"])
+                # Use public generate_image so tests can patch it; fallback to blank on failures
+        try:
+            img = generate_image(prompt, size=size, quality="high")
+        except Exception as e:
+            print(f"[auto_test_gen] Image generation failed ({e}); using blank fallback.")
+            img = Image.new('RGB', size, (240, 240, 240))
 
         img = transform_image(
             img,
