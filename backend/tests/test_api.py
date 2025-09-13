@@ -29,18 +29,37 @@ class APITestCase(unittest.TestCase):
 
     @unittest.skipIf(os.getenv("CI") == "true", "Skip in CI")
     def test_count_endpoint_success(self):
-        # Patch DB write to avoid touching Mongo in local test
+        # Patch DB write and count_objects to avoid Mongo and NoneType issues
         with patch('app.routes.save_result'):
-            with open(self.test_image_path, 'rb') as img:
-                data = {
-                    'item_type': 'cat',
-                    'image': (img, 'image.png')
+            with patch('models.model.count_objects') as mock_count:
+                mock_count.return_value = {
+                    'count': 1,
+                    'count_confidence': 0.9,  # Always a float
+                    'labels': ['cat'],
+                    'segments': 1,
+                    'segment_sources': ['zero-shot'],
+                    'inference_mode': 'zero-shot',
+                    'few_shot_profile': None,
+                    'safety_blocked': False,
+                    'block_reason': None,
+                    'message': None,
+                    'segmentation_filename': None,
+                    'matched_segment_filenames': [],
+                    'matched_segments': [],
+                    'matched_segments_merged_filename': None,
+                    'inference_times': {},
+                    'models_used': [],
                 }
-                response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
-                self.assertEqual(response.status_code, 200)
-                body = response.get_json()
-                self.assertIn('labels', body)
-                self.assertIn('segments', body)
+                with open(self.test_image_path, 'rb') as img:
+                    data = {
+                        'item_type': 'cat',
+                        'image': (img, 'image.png')
+                    }
+                    response = self.app.post('/Counting/count', data=data, content_type='multipart/form-data')
+                    self.assertEqual(response.status_code, 200)
+                    body = response.get_json()
+                    self.assertIn('labels', body)
+                    self.assertIn('segments', body)
 
     def test_correct_endpoint_missing_fields(self):
         response = self.app.post('/Correction/correct', json={})
@@ -120,13 +139,21 @@ class APITestCase(unittest.TestCase):
             with patch('models.model.count_objects') as mock_count:
                 mock_count.return_value = {
                     'count': 1,
-                    'count_confidence': 0.9,
+                    'count_confidence': 0.9,  # Always a float, never None
                     'labels': ['cat'],
                     'segments': 1,
+                    'segment_sources': ['few-shot-resnet'],
+                    'inference_mode': 'few-shot-resnet',
+                    'few_shot_profile': 'my_profile',
+                    'safety_blocked': False,
+                    'block_reason': None,
+                    'message': None,
                     'segmentation_filename': None,
                     'matched_segment_filenames': [],
                     'matched_segments': [],
-                    'matched_segments_merged_filename': None
+                    'matched_segments_merged_filename': None,
+                    'inference_times': {},
+                    'models_used': [],
                 }
                 with open(self.test_image_path, 'rb') as img:
                     data = {

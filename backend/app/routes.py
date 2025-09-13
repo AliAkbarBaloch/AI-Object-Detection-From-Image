@@ -550,15 +550,27 @@ class CountResource(Resource):
                 host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path
             )
 
-            MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
+            # Patch: Avoid NoneType crash for Prometheus metric
+            conf_val = result.get("count_confidence", 0.0)
+            try:
+                conf_val = float(conf_val) if conf_val is not None else 0.0
+            except Exception:
+                conf_val = 0.0
+            MODEL_CONFIDENCE.labels(label=item_type).set(conf_val)
             from PIL import Image as _PILImage
             with _PILImage.open(image_path_abs) as img:
                 width, height = img.size
             IMAGE_WIDTH.set(width)
             IMAGE_HEIGHT.set(height)
 
-            OBJECT_TYPE.labels(type=item_type).set(result['count'])
-            COUNT_RESULT.set(result['count'])
+            # Patch: Avoid NoneType crash for OBJECT_TYPE and COUNT_RESULT metrics
+            count_val = result.get('count', 0)
+            try:
+                count_val = float(count_val) if count_val is not None else 0.0
+            except Exception:
+                count_val = 0.0
+            OBJECT_TYPE.labels(type=item_type).set(count_val)
+            COUNT_RESULT.set(count_val)
             SEGMENTS_FOUND.set(result.get("segments", 0))
             DIFFERENT_OBJECT_TYPES.set(len(result.get("labels", [])))
             AVG_SEGMENT_RES.set((width * height) / max(result.get("segments", 1), 1))
