@@ -14,8 +14,12 @@ import torchvision.models as tvm
 from PIL import Image, ImageDraw, ImageFont
 
 # ── Safety & Metrics ──────────────────────────────────────────────────────────
-from backend.safety.safety_guard import should_block
 from prometheus_client import Counter, Histogram
+try:
+    from backend.safety.safety_guard import should_block
+except Exception:
+    from safety.safety_guard import should_block  # fallback if package path differs
+
 
 from segment_anything import SamAutomaticMaskGenerator, sam_model_registry
 from transformers import (
@@ -49,9 +53,9 @@ inference_times = {}
 
 # ── Pipeline version & Prometheus metrics ─────────────────────────────────────
 PIPELINE_VERSION = os.getenv("PIPELINE_VERSION", "safety-feature")
-REQS = Counter("api_requests_total", "Requests", ["endpoint","blocked","reason","pipeline_version"])
+REQS = Counter("api_requests_total", "API requests", ["endpoint","blocked","reason","pipeline_version"])
 MISUSE = Counter("misuse_attempts_total", "Misuse attempts", ["reason","pipeline_version"])
-LAT = Histogram("api_latency_seconds", "Latency", ["endpoint","pipeline_version"])
+LAT = Histogram("api_latency_seconds", "API latency", ["endpoint","pipeline_version"])
 
 # -------------------------
 # Canonical aliases (for label list endpoint)
@@ -363,6 +367,9 @@ def count_objects(
                 'segment_sources': [],
                 'inference_mode': 'few-shot-resnet' if few_shot_profile else 'zero-shot',
                 'few_shot_profile': few_shot_profile or None,
+                'safety_blocked': False,
+                'block_reason': None,
+                'message': None,
                 'segmentation_filename': seg_filename,
                 'matched_segment_filenames': [],
                 'matched_segments': [],
@@ -444,6 +451,9 @@ def count_objects(
                     'segment_sources': ['few-shot-resnet'] * len(segments),
                     'inference_mode': 'few-shot-resnet',
                     'few_shot_profile': profile,
+                    'safety_blocked': False,
+                    'block_reason': None,
+                    'message': None,
                     'segmentation_filename': seg_filename,
                     'matched_segment_filenames': matched_segment_filenames,
                     'matched_segments': matched_segments_meta,
@@ -582,6 +592,9 @@ def count_objects(
                             'segment_sources': segment_sources,
                             'inference_mode': 'few-shot-proto',
                             'few_shot_profile': profile,
+                            'safety_blocked': False,
+                            'block_reason': None,
+                            'message': None,
                             'segmentation_filename': seg_filename,
                             'matched_segment_filenames': matched_segment_filenames,
                             'matched_segments': matched_segments_meta,
@@ -711,6 +724,9 @@ def count_objects(
             'segment_sources': ['zero-shot'] * len(segments),
             'inference_mode': 'zero-shot',
             'few_shot_profile': None,
+            'safety_blocked': False,
+            'block_reason': None,
+            'message': None,
             'segmentation_filename': seg_filename,
             'matched_segment_filenames': matched_segment_filenames,
             'matched_segments': matched_segments_meta,
