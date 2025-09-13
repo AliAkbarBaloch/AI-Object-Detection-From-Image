@@ -1,0 +1,12 @@
+torch>=2.2
+torchvision>=0.17
+transformers>=4.42
+accelerate>=0.33
+datasets>=2.20
+timm>=0.9
+numpy
+pillow
+matplotlib
+prometheus-client
+safetensors
+scikit-learn

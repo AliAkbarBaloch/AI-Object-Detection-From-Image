@@ -1,0 +1,20 @@
+train:
+  stage: train
+  script:
+    - python3 backend/scripts/train_safety_model.py --epochs 1 --out artifacts/safety_model
+  artifacts:
+    when: always
+    paths:
+      - artifacts/safety_model/
+      - artifacts/train_logs.json
+    expire_in: 14 days
+
+test:
+  stage: test
+  needs: [train]
+  script:
+    - python3 backend/scripts/test_safety_model.py --model_dir artifacts/safety_model --out artifacts/metrics.json
+  artifacts:
+    when: always
+    paths:
+      - artifacts/metrics.json
