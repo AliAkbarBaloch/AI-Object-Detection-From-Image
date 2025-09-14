@@ -169,6 +169,91 @@ del_parser.add_argument('name', type=str, required=True, help='Profile name to d
 ex_parser = fewshot_ns.parser()
 ex_parser.add_argument("profile", type=str, required=True, help="Few-shot profile name")
 
+# ----------------- For Security ------------------
+# routes.py
+
+# --- augment parsers ---
+for P in (count_parser, batch_count_parser):
+    P.add_argument('safety_preset', type=str, required=False,
+                   help='One of: text | quick | vision | vision-fail-closed | allow')
+    P.add_argument('safety_disable_vision', type=str, required=False)
+    P.add_argument('safety_disable_quick', type=str, required=False)
+    P.add_argument('safety_fail_closed', type=str, required=False)
+    P.add_argument('safety_debug', type=str, required=False)
+    P.add_argument('safety_quick_threshold', type=float, required=False)
+    P.add_argument('safety_vision_threshold', type=float, required=False)
+    P.add_argument('safety_force_reason', type=str, required=False)  # optional testing shortcut
+
+def _to_bool(v):
+    return str(v).lower() in ("1","true","yes","on","y")
+
+def _derive_overrides(args):
+    """
+    Build a per-request overrides dict from query/form args, including presets.
+    """
+    preset = (args.get('safety_preset') or '').strip().lower()
+    o = {}
+
+    # Presets map exactly to the recipes you provided
+    if preset == "text":
+        o.update({
+            "disable_vision": True,
+            "disable_quick": True,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset == "quick":
+        o.update({
+            "disable_vision": True,
+            "disable_quick": False,
+            "quick_threshold": 0.05,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset == "vision":
+        o.update({
+            "disable_vision": False,
+            "disable_quick": True,
+            "vision_threshold": 0.20,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset in ("vision-fail-closed","fail-closed"):
+        o.update({
+            "disable_vision": False,
+            "disable_quick": True,
+            "fail_closed": True,
+            "debug": True,
+        })
+    elif preset in ("allow","normal","pass"):
+        o.update({
+            "disable_vision": False,
+            "disable_quick": False,
+            "fail_closed": False,
+            "vision_threshold": 0.99,
+            "quick_threshold": 0.95,
+            "debug": True,
+        })
+
+    # Raw overrides win if supplied
+    if args.get('safety_disable_vision') is not None:
+        o["disable_vision"] = _to_bool(args.get('safety_disable_vision'))
+    if args.get('safety_disable_quick') is not None:
+        o["disable_quick"] = _to_bool(args.get('safety_disable_quick'))
+    if args.get('safety_fail_closed') is not None:
+        o["fail_closed"] = _to_bool(args.get('safety_fail_closed'))
+    if args.get('safety_debug') is not None:
+        o["debug"] = _to_bool(args.get('safety_debug'))
+    if args.get('safety_quick_threshold') is not None:
+        o["quick_threshold"] = float(args.get('safety_quick_threshold'))
+    if args.get('safety_vision_threshold') is not None:
+        o["vision_threshold"] = float(args.get('safety_vision_threshold'))
+    if args.get('safety_force_reason'):
+        o["force_reason"] = str(args.get('safety_force_reason')).strip().lower()
+
+    return o or None
+
+
 # -----------------
 # Helpers
 # -----------------
@@ -375,7 +460,8 @@ class BatchCountResource(Resource):
                         mode=mode,
                         sam_params=sam_params,
                         few_shot_profile=few_shot_profile or None,
-                        user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or "")
+                        user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or ""),
+                        safety_overrides=_derive_overrides(args)
                     )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Model error: {str(e)}'})
@@ -530,7 +616,8 @@ class CountResource(Resource):
                     mode=mode,
                     sam_params=sam_params,
                     few_shot_profile=few_shot_profile or None,
-                    user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or "")
+                    user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or ""),
+                    safety_overrides=_derive_overrides(args)
                 )
                 
             except Exception as e:
@@ -1253,3 +1340,17 @@ class SafetyReasons(Resource):
             },
             "cta": "See the usage policy for allowed requests."
         }, 200
+
+
+@safety_ns.route('/preview')
+class SafetyPreview(Resource):
+    def post(self):
+        try:
+            # mirror how /count derives overrides
+            args = request.form if request.form else request.json or {}
+            return {
+                "overrides": _derive_overrides(args) or {},
+                "note": "These are per-request, not global env."
+            }, 200
+        except Exception as e:
+            return {"error": str(e)}, 400

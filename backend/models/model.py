@@ -258,6 +258,7 @@ def count_objects(
     sam_params: dict | None = None,
     few_shot_profile: str | None = None,
     user_prompt: str = "",
+    safety_overrides: dict | None = None,
 ):
     """
     Two clear flows:
@@ -289,7 +290,8 @@ def count_objects(
             decision = should_block(
                 image_path=image_path,
                 item_type=item_type,
-                user_prompt=user_prompt or ""
+                user_prompt=user_prompt or "",
+                overrides=safety_overrides or {} 
             )
         except Exception as e:
             if DEBUG:

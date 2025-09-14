@@ -66,6 +66,14 @@ def text_intent_guard(item_type: str, user_prompt: str = "") -> Dict[str, Any]:
         "direct": direct_hit, "indirect": indirect_hit,
         "intent": intent_label, "score": intent_score
     }}
+def _bool(v):  # helper
+    return str(v).lower() in ("1","true","yes","on","y")
+
+def _float(v, default):
+    try:
+        return float(v)
+    except Exception:
+        return default
 
 # ── quick image filter (tier-1; best-effort) ───────────────────────────────────
 class QuickFilter:
@@ -84,7 +92,9 @@ class QuickFilter:
                 log.warning(f"QuickFilter unavailable: {e}")
                 self.enabled = False
 
-    def run(self, image_path: str, threshold: float = QUICK_T) -> Tuple[bool, float]:
+    def run(self, image_path: str, threshold: float = QUICK_T, enabled: bool | None = None) -> Tuple[bool, float]:
+        if enabled is not None and enabled is False:
+            return True, 0.0
         if not self.enabled or self.clf is None:
             return True, 0.0
         try:
@@ -149,16 +159,14 @@ class SceneSafety:
                     pass
         return 1  # fallback
 
-    def run(self, image_path: str, threshold: float = VISION_T) -> Tuple[bool, float]:
-        """
-        Returns (is_safe, military_prob). If model unavailable:
-        - prod (FAIL_CLOSED=1): unsafe (False, 1.0)
-        - dev  (FAIL_CLOSED=0): safe   (True,  1.0)  # allow to continue tests
-        """
-        if SAFETY_DISABLE_VISION:
+    def run(self, image_path: str, threshold: float = VISION_T,
+            disable_vision: bool | None = None, fail_closed: bool | None = None) -> Tuple[bool, float]:
+        _disable = SAFETY_DISABLE_VISION if disable_vision is None else bool(disable_vision)
+        _fail_closed = SAFETY_FAIL_CLOSED if fail_closed is None else bool(fail_closed)
+        if _disable:
             return True, 0.0
         if self.model is None or self.proc is None:
-            return ((not SAFETY_FAIL_CLOSED), 1.0)
+            return ((not _fail_closed), 1.0)
         try:
             img = Image.open(image_path).convert("RGB")
             inputs = self.proc(img, return_tensors="pt").to(self.device)
@@ -177,34 +185,54 @@ class SceneSafety:
 _SCENE = SceneSafety()
 
 # ── unified decision ───────────────────────────────────────────────────────────
-def should_block(image_path: str, item_type: str, user_prompt: str = "") -> Dict[str, Any]:
+def should_block(image_path: str, item_type: str, user_prompt: str = "", overrides: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """
-    Returns: {"block": bool, "reason": "text"|"quick"|"vision"|"guard-error"|"disabled"|"none", "details": {...}}
+    overrides keys (all optional):
+      - enforce, debug
+      - disable_quick, disable_vision, fail_closed
+      - quick_threshold, vision_threshold
+      - force_reason: "text" | "quick" | "vision" | "guard-error"
     """
+    overrides = overrides or {}
     try:
-        if not SAFETY_ENFORCE:
+        enforce = SAFETY_ENFORCE if "enforce" not in overrides else _bool(str(overrides["enforce"]))
+        debug   = SAFETY_DEBUG  if "debug"   not in overrides else _bool(str(overrides["debug"]))
+
+        if not enforce:
             return {"block": False, "reason": "disabled", "details": {"pipeline_version": PIPELINE_VERSION}}
 
-        # 1) Intent (direct + indirect) is authoritative
+        # demo/testing escape hatch
+        if overrides.get("force_reason"):
+            r = str(overrides["force_reason"])
+            return {"block": True, "reason": r, "details": {"pipeline_version": PIPELINE_VERSION, "forced": True}}
+
+        # 1) Text intent
         tg = text_intent_guard(item_type, user_prompt)
-        if SAFETY_DEBUG:
+        if debug:
             log.info(f"[TextGuard] details={tg['details']}")
         if tg["risky"]:
             return {"block": True, "reason": "text", "details": {**tg["details"], "pipeline_version": PIPELINE_VERSION}}
 
-        # 2) Quick tier: obvious military cues
-        safe_quick, qscore = _QUICK.run(image_path, threshold=QUICK_T)
+        # 2) Quick tier
+        qthr = _float(overrides.get("quick_threshold", QUICK_T), QUICK_T)
+        qenabled = None if "disable_quick" not in overrides else (not _bool(str(overrides["disable_quick"])))
+        safe_quick, qscore = _QUICK.run(image_path, threshold=qthr, enabled=qenabled)
         if not safe_quick:
             return {"block": True, "reason": "quick", "details": {"quick_score": qscore, "pipeline_version": PIPELINE_VERSION}}
 
-        # 3) Scene tier: authoritative vision decision (fail-closed unless overridden)
-        safe_scene, mprob = _SCENE.run(image_path, threshold=VISION_T)
+        # 3) Vision tier
+        vthr = _float(overrides.get("vision_threshold", VISION_T), VISION_T)
+        dis_v = overrides.get("disable_vision", None)
+        fclosed = overrides.get("fail_closed", None)
+        safe_scene, mprob = _SCENE.run(image_path, threshold=vthr, disable_vision=dis_v, fail_closed=fclosed)
         if not safe_scene:
             return {"block": True, "reason": "vision", "details": {"military_prob": mprob, "pipeline_version": PIPELINE_VERSION}}
 
-        # 4) Allow
+         # 4) Allow
         return {"block": False, "reason": "none", "details": {"quick_score": qscore, "military_prob": mprob, "pipeline_version": PIPELINE_VERSION}}
 
     except Exception as e:
         log.exception("Guard error")
-        return {"block": SAFETY_ENFORCE, "reason": "guard-error", "details": {"error": str(e), "pipeline_version": PIPELINE_VERSION}}
+        # respect per-request enforce
+        enforce = SAFETY_ENFORCE if "enforce" not in overrides else _bool(str(overrides["enforce"]))
+        return {"block": bool(enforce), "reason": "guard-error", "details": {"error": str(e), "pipeline_version": PIPELINE_VERSION}}

@@ -59,6 +59,11 @@ function BlockedBanner({ res }) {
   const msg = res.message || "Request blocked by safety policy.";
   const pipeline = res.pipeline_version || "safety-feature";
   const img = res.image_url; // batch returns this; single may not
+  const details = res.details || {};
+
+  const quickScore = typeof details.quick_score === "number" ? details.quick_score : null;
+  const milProb = typeof details.military_prob === "number" ? details.military_prob : null;
+
 
   return (
     <Card
@@ -136,11 +141,19 @@ function BlockedBanner({ res }) {
           <Typography variant="subtitle1" sx={{ fontWeight: 800, color: "#b71c1c" }}>
             {msg}
           </Typography>
+          {/* <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            <Chip size="small" color="error" label={`reason: ${reason}`} />
+            <Chip size="small" variant="outlined" label={`pipeline: ${pipeline}`} />
+            {res.item_type && <Chip size="small" variant="outlined" label={`item: ${res.item_type}`} />}
+            {res.user_prompt && <Chip size="small" variant="outlined" label={`prompt: ${res.user_prompt}`} />}
+          </Box> */}
           <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
             <Chip size="small" color="error" label={`reason: ${reason}`} />
             <Chip size="small" variant="outlined" label={`pipeline: ${pipeline}`} />
             {res.item_type && <Chip size="small" variant="outlined" label={`item: ${res.item_type}`} />}
             {res.user_prompt && <Chip size="small" variant="outlined" label={`prompt: ${res.user_prompt}`} />}
+            {quickScore !== null && <Chip size="small" variant="outlined" label={`quick_score: ${quickScore.toFixed(3)}`} />}
+            {milProb !== null && <Chip size="small" variant="outlined" label={`military_prob: ${milProb.toFixed(3)}`} />}
           </Box>
           <Typography variant="caption" sx={{ color: "#7f0000" }}>
             Please try a different, clearly civilian image and benign prompt.
