@@ -270,15 +270,36 @@ def count_objects(
     """
     with LAT.labels("count_objects", PIPELINE_VERSION).time():
         # ── SAFETY GATE (authoritative; BEFORE any heavy work) ────────────────
+        DEBUG = os.getenv("SAFETY_DEBUG","0").lower() in ("1","true","yes","on")
+        if DEBUG:
+            print("[safety] env", {
+                "FAIL_CLOSED": os.getenv("SAFETY_FAIL_CLOSED"),
+                "DISABLE_VISION": os.getenv("SAFETY_DISABLE_VISION"),
+                "DISABLE_QUICK": os.getenv("SAFETY_DISABLE_QUICK"),
+                "VISION_THRESHOLD": os.getenv("SAFETY_VISION_THRESHOLD"),
+                "QUICK_THRESHOLD": os.getenv("SAFETY_QUICK_THRESHOLD"),
+            })
+            print("[safety] calling should_block", {
+                "item_type": item_type,
+                "user_prompt": user_prompt,
+                "image_path": image_path,
+            })
+
         try:
             decision = should_block(
                 image_path=image_path,
                 item_type=item_type,
                 user_prompt=user_prompt or ""
             )
-        except Exception:
+        except Exception as e:
+            if DEBUG:
+                print("[safety] guard exception:", repr(e))
             # Fail-closed: on any guard error, block
             decision = {"block": True, "reason": "guard-error", "details": {"pipeline_version": PIPELINE_VERSION}}
+
+        if DEBUG:
+            print("[safety] decision:", decision)
+
 
         if decision.get("block", False):
             reason = decision.get("reason", "unknown")

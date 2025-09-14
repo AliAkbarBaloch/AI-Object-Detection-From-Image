@@ -53,6 +53,7 @@ const appendAdvancedParams = (formData, opts = {}) => {
   const {
     mode, // "basic" | "advanced"
     // NOTE: few_shot_profile intentionally not used anymore — backend derives from item_type
+    user_prompt,
     points_per_side,
     pred_iou_thresh,
     stability_score_thresh,
@@ -61,6 +62,9 @@ const appendAdvancedParams = (formData, opts = {}) => {
   } = opts || {};
 
   if (mode) formData.append("mode", mode);
+  if (typeof user_prompt === "string" && user_prompt.trim().length > 0) {
+    formData.append("user_prompt", user_prompt.trim());
+  }
   if (points_per_side !== undefined && points_per_side !== null) formData.append("points_per_side", String(points_per_side));
   if (pred_iou_thresh !== undefined && pred_iou_thresh !== null) formData.append("pred_iou_thresh", String(pred_iou_thresh));
   if (stability_score_thresh !== undefined && stability_score_thresh !== null) formData.append("stability_score_thresh", String(stability_score_thresh));

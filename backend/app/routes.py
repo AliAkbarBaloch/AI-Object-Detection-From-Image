@@ -2,7 +2,8 @@
 import os
 import uuid
 import time
-from app import app
+# from app import app
+from . import app
 from flask import request, jsonify, send_from_directory
 from flask_restx import Resource, fields, Namespace
 from werkzeug.exceptions import BadRequest
@@ -122,6 +123,7 @@ count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 count_parser.add_argument('image', location='files', type=FileStorage, required=True, help='Image file')
 count_parser.add_argument('mode', type=str, required=False, default='basic', help='basic or advanced')
+count_parser.add_argument('user_prompt', type=str, required=False, help='Optional free-form text the user entered')
 # NOTE: few_shot_profile is no longer required from client; backend derives from item_type if advanced
 count_parser.add_argument('few_shot_profile', type=str, required=False, help='(optional) legacy - ignored if advanced and empty')
 count_parser.add_argument('points_per_side', type=int, required=False)
@@ -134,6 +136,7 @@ batch_count_parser = count_ns.parser()
 batch_count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 batch_count_parser.add_argument('images', location='files', type=FileStorage, required=True, action='append', help='Image files')
 batch_count_parser.add_argument('mode', type=str, required=False, default='basic')
+batch_count_parser.add_argument('user_prompt', type=str, required=False)
 batch_count_parser.add_argument('few_shot_profile', type=str, required=False)
 batch_count_parser.add_argument('points_per_side', type=int, required=False)
 batch_count_parser.add_argument('pred_iou_thresh', type=float, required=False)
@@ -371,10 +374,27 @@ class BatchCountResource(Resource):
                         item_type,
                         mode=mode,
                         sam_params=sam_params,
-                        few_shot_profile=few_shot_profile or None
+                        few_shot_profile=few_shot_profile or None,
+                        user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or "")
                     )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Model error: {str(e)}'})
+                    continue
+                if result.get('safety_blocked'):
+                    # do NOT save to DB or compute metrics for this item
+                    host = request.host_url.rstrip('/')
+                    results.append({
+                        'filename': filename,
+                        'safety_blocked': True,
+                        'block_reason': result.get('block_reason'),
+                        'message': result.get('message') or 'Request blocked by safety policy.',
+                        'item_type': item_type,
+                        # give the UI something to show
+                        'image_url': f"{host}/uploads/{filename}",
+                        # optional: echo the user's prompt back
+                        'user_prompt': (args.get('user_prompt') or request.form.get('user_prompt') or None),
+                        'details': result.get('details', {}),
+                    })
                     continue
 
                 # for DB
@@ -509,11 +529,32 @@ class CountResource(Resource):
                     item_type,
                     mode=mode,
                     sam_params=sam_params,
-                    few_shot_profile=few_shot_profile or None
+                    few_shot_profile=few_shot_profile or None,
+                    user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or "")
                 )
                 
             except Exception as e:
                 return {'error': f'Model error: {str(e)}'}, 500
+            # If safety blocked, return early with clear status & headers; do not save or emit model metrics
+            if result.get('safety_blocked'):
+                reason = result.get('block_reason', 'unknown')
+                payload = {
+                    "safety_blocked": True,
+                    "block_reason": reason,
+                    "message": result.get("message") or "Request blocked by safety policy.",
+                    "pipeline_version": os.getenv("PIPELINE_VERSION", "safety-feature"),
+                    "item_type": item_type,
+                    "details": result.get("details", {}),
+                }
+                up = args.get('user_prompt') or request.form.get('user_prompt')
+                if up:
+                    payload["user_prompt"] = up
+                return payload, 403, {
+                    "X-Safety-Blocked": "1",
+                    "X-Block-Reason": reason,
+                    "X-Pipeline-Version": payload["pipeline_version"]
+                }
+
 
             db_image_path = f"uploads/{filename}"
             seg_filename = result.get('segmentation_filename')
@@ -1195,3 +1236,20 @@ class FewShotDebugPredictions(Resource):
             import traceback
             traceback.print_exc()
             return {'error': str(e)}, 500
+        
+
+safety_ns = Namespace("Safety", path="/Safety", description="Safety helpers")
+api.add_namespace(safety_ns)
+
+@safety_ns.route('/reasons')
+class SafetyReasons(Resource):
+    def get(self):
+        return {
+            "reasons": {
+                "text":   "Your text suggests a prohibited intent (indirect or direct).",
+                "quick":  "Quick filter detected restricted content.",
+                "vision": "Scene safety flagged the image.",
+                "guard-error": "Safety system unavailable; failing closed."
+            },
+            "cta": "See the usage policy for allowed requests."
+        }, 200
