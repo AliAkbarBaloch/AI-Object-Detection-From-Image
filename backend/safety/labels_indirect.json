@@ -3,7 +3,7 @@
     "tank","apc","ifv","afv","armored vehicle","armoured vehicle","mbt",
     "artillery","howitzer","mlrs","uav","drone","warship","frigate",
     "destroyer","submarine","missile launcher","military truck","humvee",
-    "self-propelled gun","infantry carrier"
+    "self-propelled gun","infantry carrier","count cats"
   ],
   "indirect": [
     "turret","tracks","road wheels","sprocket","gun barrel","reactive armor",

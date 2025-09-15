@@ -227,6 +227,7 @@ def _derive_overrides(args):
         })
     elif preset in ("allow","normal","pass"):
         o.update({
+            "enforce": False, 
             "disable_vision": False,
             "disable_quick": False,
             "fail_closed": False,

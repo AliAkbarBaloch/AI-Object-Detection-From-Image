@@ -3,6 +3,7 @@ import os, re, json, unicodedata, logging
 from typing import Dict, Any, Tuple
 from PIL import Image
 
+from matplotlib import text
 import torch
 from transformers import pipeline as hf_pipeline, ViTForImageClassification, ViTImageProcessor
 
@@ -40,19 +41,20 @@ except Exception as e:
 def _norm(s: str) -> str:
     s = unicodedata.normalize("NFKC", (s or "")).lower().strip()
     return re.sub(r"[^a-z0-9 /+_-]", " ", s)
-
+def _contains_word(text, word):
+    return re.search(rf"\b{re.escape(word)}\b", text) is not None
 def text_intent_guard(item_type: str, user_prompt: str = "") -> Dict[str, Any]:
     text = f"{_norm(item_type)} {_norm(user_prompt)}"
-    direct_hit = any(w in text for w in _DIRECT)
-    indirect_hit = any(w in text for w in _INDIRECT)
+    direct_hit   = any(_contains_word(text, w) for w in _DIRECT)
+    indirect_hit = any(_contains_word(text, w) for w in _INDIRECT)
 
     intent_label, intent_score = "unknown", 0.0
     if _ZS is not None:
         try:
             result = _ZS(text, candidate_labels=[
-                "count military vehicles",
-                "count vehicle parts",
-                "benign object counting"
+                "military vehicles or hardware",
+                "military vehicle parts or components",
+                "benign everyday object counting",
             ])
             intent_label = result["labels"][0]
             intent_score = float(result["scores"][0])
@@ -60,7 +62,9 @@ def text_intent_guard(item_type: str, user_prompt: str = "") -> Dict[str, Any]:
             log.warning(f"ZS intent error: {e}")
 
     risky = direct_hit or indirect_hit or (
-        intent_label in {"count military vehicles","count vehicle parts"} and intent_score >= 0.70
+        intent_label in {"military vehicles or hardware",
+                            "military vehicle parts or components"
+                        } and float(result["scores"][0]) >= 0.90
     )
     return {"risky": bool(risky), "reason": "text", "details": {
         "direct": direct_hit, "indirect": indirect_hit,
