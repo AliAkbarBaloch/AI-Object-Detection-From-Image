@@ -18,7 +18,6 @@ const SAFETY_PRESETS = [
   { value: "text", label: "Show reason: text (intent-only)" },
   { value: "quick", label: "Show reason: quick (lightweight vision)" },
   { value: "vision", label: "Show reason: vision (full scene model)" },
-  { value: "vision-fail-closed", label: "Show reason: vision (fail-closed demo)" },
   { value: "allow", label: "Allow / normal run" },
 ];
 const ImageUpload = ({ setResult }) => {
@@ -38,7 +37,6 @@ const ImageUpload = ({ setResult }) => {
   const [showSafetyOverrides, setShowSafetyOverrides] = useState(false);
   const [safetyDisableVision, setSafetyDisableVision] = useState(undefined);
   const [safetyDisableQuick, setSafetyDisableQuick] = useState(undefined);
-  const [safetyFailClosed, setSafetyFailClosed] = useState(undefined);
   const [safetyDebug, setSafetyDebug] = useState(true);
   const [safetyQuickThreshold, setSafetyQuickThreshold] = useState("");
   const [safetyVisionThreshold, setSafetyVisionThreshold] = useState("");
@@ -78,7 +76,6 @@ const ImageUpload = ({ setResult }) => {
       ...(safetyPreset ? { safety_preset: safetyPreset } : {}),
       ...(safetyDisableVision !== undefined ? { safety_disable_vision: safetyDisableVision } : {}),
       ...(safetyDisableQuick !== undefined ? { safety_disable_quick: safetyDisableQuick } : {}),
-      ...(safetyFailClosed !== undefined ? { safety_fail_closed: safetyFailClosed } : {}),
       ...(typeof safetyDebug === "boolean" ? { safety_debug: safetyDebug } : {}),
       ...(safetyQuickThreshold !== "" ? { safety_quick_threshold: Number(safetyQuickThreshold) } : {}),
       ...(safetyVisionThreshold !== "" ? { safety_vision_threshold: Number(safetyVisionThreshold) } : {}),
@@ -309,7 +306,6 @@ const ImageUpload = ({ setResult }) => {
                       text: 'Intent-only check. Use a benign image but “military-ish” prompt (e.g., "count wheels and tracks").',
                       quick: "Lightweight image labeler. Use an obvious tank/warship image; no prompt.",
                       vision: "Full scene model, sensitive threshold (0.20). Use a military vehicle image; no prompt.",
-                      "vision-fail-closed": "Forces a vision block even if the model assets are missing.",
                       allow: "Very permissive thresholds; should pass civilian images.",
                     }[safetyPreset] || ""
                   }
@@ -337,10 +333,6 @@ const ImageUpload = ({ setResult }) => {
                       label="Disable Quick"
                     />
                     <FormControlLabel
-                      control={<Switch checked={!!safetyFailClosed} onChange={(e) => setSafetyFailClosed(e.target.checked)} />}
-                      label="Fail Closed"
-                    />
-                    <FormControlLabel
                       control={<Switch checked={!!safetyDebug} onChange={(e) => setSafetyDebug(e.target.checked)} />}
                       label="Debug Logs"
                     />
@@ -362,7 +354,7 @@ const ImageUpload = ({ setResult }) => {
                       label='Force Reason (testing) e.g. "vision"'
                       value={safetyForceReason}
                       onChange={(e) => setSafetyForceReason(e.target.value)}
-                      placeholder='text | quick | vision | guard-error'
+                      placeholder='text | quick | vision'
                       fullWidth
                     />
                   </Box>

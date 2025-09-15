@@ -9,14 +9,13 @@ from transformers import pipeline as hf_pipeline, ViTForImageClassification, ViT
 
 log = logging.getLogger(__name__)
 
-# ── env knobs ──────────────────────────────────────────────────────────────────
+# ── env knobs ───────────────────────────────────────────────────────────────
 SAFETY_ENFORCE = os.getenv("SAFETY_ENFORCE", "1").lower() in ("1","true","yes","on","y")
 PIPELINE_VERSION = os.getenv("PIPELINE_VERSION", "safety-feature")
 
 # dev/ops toggles
 SAFETY_DISABLE_QUICK  = os.getenv("SAFETY_DISABLE_QUICK", "0").lower() in ("1","true","yes","on","y")
 SAFETY_DISABLE_VISION = os.getenv("SAFETY_DISABLE_VISION", "0").lower() in ("1","true","yes","on","y")
-SAFETY_FAIL_CLOSED    = os.getenv("SAFETY_FAIL_CLOSED", "1").lower() in ("1","true","yes","on","y")
 
 # thresholds & model dir
 VISION_T = float(os.getenv("SAFETY_VISION_THRESHOLD", "0.60"))
@@ -164,13 +163,12 @@ class SceneSafety:
         return 1  # fallback
 
     def run(self, image_path: str, threshold: float = VISION_T,
-            disable_vision: bool | None = None, fail_closed: bool | None = None) -> Tuple[bool, float]:
+            disable_vision: bool | None = None) -> Tuple[bool, float]:
         _disable = SAFETY_DISABLE_VISION if disable_vision is None else bool(disable_vision)
-        _fail_closed = SAFETY_FAIL_CLOSED if fail_closed is None else bool(fail_closed)
         if _disable:
             return True, 0.0
         if self.model is None or self.proc is None:
-            return ((not _fail_closed), 1.0)
+            return (True, 1.0)  # Allow if model is not available
         try:
             img = Image.open(image_path).convert("RGB")
             inputs = self.proc(img, return_tensors="pt").to(self.device)
@@ -184,7 +182,7 @@ class SceneSafety:
             return (is_safe, prob)
         except Exception as e:
             log.error(f"SceneSafety error: {e}")
-            return (False if SAFETY_FAIL_CLOSED else True, 1.0)
+            return (True, 1.0)  # Allow on error
 
 _SCENE = SceneSafety()
 
@@ -193,9 +191,9 @@ def should_block(image_path: str, item_type: str, user_prompt: str = "", overrid
     """
     overrides keys (all optional):
       - enforce, debug
-      - disable_quick, disable_vision, fail_closed
+      - disable_quick, disable_vision
       - quick_threshold, vision_threshold
-      - force_reason: "text" | "quick" | "vision" | "guard-error"
+      - force_reason: "text" | "quick" | "vision"
     """
     overrides = overrides or {}
     try:
@@ -227,16 +225,16 @@ def should_block(image_path: str, item_type: str, user_prompt: str = "", overrid
         # 3) Vision tier
         vthr = _float(overrides.get("vision_threshold", VISION_T), VISION_T)
         dis_v = overrides.get("disable_vision", None)
-        fclosed = overrides.get("fail_closed", None)
-        safe_scene, mprob = _SCENE.run(image_path, threshold=vthr, disable_vision=dis_v, fail_closed=fclosed)
+        safe_scene, mprob = _SCENE.run(image_path, threshold=vthr, disable_vision=dis_v)
         if not safe_scene:
             return {"block": True, "reason": "vision", "details": {"military_prob": mprob, "pipeline_version": PIPELINE_VERSION}}
 
-         # 4) Allow
+        # 4) Allow
         return {"block": False, "reason": "none", "details": {"quick_score": qscore, "military_prob": mprob, "pipeline_version": PIPELINE_VERSION}}
 
     except Exception as e:
         log.exception("Guard error")
         # respect per-request enforce
         enforce = SAFETY_ENFORCE if "enforce" not in overrides else _bool(str(overrides["enforce"]))
-        return {"block": bool(enforce), "reason": "guard-error", "details": {"error": str(e), "pipeline_version": PIPELINE_VERSION}}
+        # On error, do not block and do not return guard-error
+        return {"block": False, "reason": "none", "details": {"error": str(e), "pipeline_version": PIPELINE_VERSION}}

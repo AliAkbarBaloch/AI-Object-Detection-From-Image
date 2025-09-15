@@ -64,7 +64,6 @@ const appendAdvancedParams = (formData, opts = {}) => {
     safety_preset,
     safety_disable_vision,
     safety_disable_quick,
-    safety_fail_closed,
     safety_debug,
     safety_quick_threshold,
     safety_vision_threshold,
@@ -87,9 +86,6 @@ const appendAdvancedParams = (formData, opts = {}) => {
   }
   if (safety_disable_quick !== undefined && safety_disable_quick !== null) {
     formData.append("safety_disable_quick", String(Boolean(safety_disable_quick)));
-  }
-  if (safety_fail_closed !== undefined && safety_fail_closed !== null) {
-    formData.append("safety_fail_closed", String(Boolean(safety_fail_closed)));
   }
   if (safety_debug !== undefined && safety_debug !== null) {
     formData.append("safety_debug", String(Boolean(safety_debug)));

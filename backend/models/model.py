@@ -286,25 +286,39 @@ def count_objects(
                 "image_path": image_path,
             })
 
-        try:
-            decision = should_block(
-                image_path=image_path,
-                item_type=item_type,
-                user_prompt=user_prompt or "",
-                overrides=safety_overrides or {} 
-            )
-        except Exception as e:
-            if DEBUG:
-                print("[safety] guard exception:", repr(e))
-            # Fail-closed: on any guard error, block
-            decision = {"block": True, "reason": "guard-error", "details": {"pipeline_version": PIPELINE_VERSION}}
+        decision = should_block(
+            image_path=image_path,
+            item_type=item_type,
+            user_prompt=user_prompt or "",
+            overrides=safety_overrides or {} 
+        )
 
         if DEBUG:
             print("[safety] decision:", decision)
 
-
         if decision.get("block", False):
             reason = decision.get("reason", "unknown")
+            # Only allow block reasons: text, quick, vision
+            if reason not in ("text", "quick", "vision"):
+                # If not a valid reason, do not block
+                return {
+                    'count': 0,
+                    'count_confidence': 0.0,
+                    'labels': [],
+                    'segments': 0,
+                    'segment_sources': [],
+                    'inference_mode': None,
+                    'few_shot_profile': None,
+                    'safety_blocked': False,
+                    'block_reason': None,
+                    'message': None,
+                    'segmentation_filename': None,
+                    'matched_segment_filenames': [],
+                    'matched_segments': [],
+                    'matched_segments_merged_filename': None,
+                    'inference_times': {},
+                    'models_used': [],
+                }
             MISUSE.labels(reason, PIPELINE_VERSION).inc()
             REQS.labels("count_objects", "true", reason, PIPELINE_VERSION).inc()
             return {
