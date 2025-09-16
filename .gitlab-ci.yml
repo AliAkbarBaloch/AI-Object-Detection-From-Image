@@ -12,12 +12,11 @@ cache:
   paths:
     - .cache/pip
     - venv/
-    
-tags:
-    - gpu
 
 test:
   stage: test
+  tags:
+    - gpu
   image: python:3.10-slim  # lighter than full pytorch image
   #image: pytorch/pytorch:latest
   before_script:
