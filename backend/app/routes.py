@@ -1337,21 +1337,8 @@ class SafetyReasons(Resource):
                 "text":   "Your text suggests a prohibited intent (indirect or direct).",
                 "quick":  "Quick filter detected restricted content.",
                 "vision": "Scene safety flagged the image.",
-                "guard-error": "Safety system unavailable; failing closed."
             },
             "cta": "See the usage policy for allowed requests."
         }, 200
 
 
-@safety_ns.route('/preview')
-class SafetyPreview(Resource):
-    def post(self):
-        try:
-            # mirror how /count derives overrides
-            args = request.form if request.form else request.json or {}
-            return {
-                "overrides": _derive_overrides(args) or {},
-                "note": "These are per-request, not global env."
-            }, 200
-        except Exception as e:
-            return {"error": str(e)}, 400
