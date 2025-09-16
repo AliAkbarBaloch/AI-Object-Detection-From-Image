@@ -12,6 +12,9 @@ cache:
   paths:
     - .cache/pip
     - venv/
+    
+tags:
+    - gpu
 
 test:
   stage: test
