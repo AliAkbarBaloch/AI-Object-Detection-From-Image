@@ -13,14 +13,6 @@ import { useNavigate } from "react-router-dom";
 const DEFAULT_OPTIONS = [
   "car","cat","tree","dog","building","person","sky","ground","hardware","headphone",
 ];
-// NEW: safety presets to show in UI
-const SAFETY_PRESETS = [
-  { value: "text", label: "Show reason: text (intent-only)" },
-  { value: "quick", label: "Show reason: quick (lightweight vision)" },
-  { value: "vision", label: "Show reason: vision (full scene model)" },
-  { value: "vision-fail-closed", label: "Show reason: vision (fail-closed demo)" },
-  { value: "allow", label: "Allow / normal run" },
-];
 const ImageUpload = ({ setResult }) => {
   const [files, setFiles] = useState([]);
   const [itemType, setItemType] = useState("");
@@ -33,16 +25,7 @@ const ImageUpload = ({ setResult }) => {
 
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
   const [userPrompt, setUserPrompt] = useState("");
-  // NEW: Safety controls
-  const [safetyPreset, setSafetyPreset] = useState("allow");
-  const [showSafetyOverrides, setShowSafetyOverrides] = useState(false);
-  const [safetyDisableVision, setSafetyDisableVision] = useState(undefined);
-  const [safetyDisableQuick, setSafetyDisableQuick] = useState(undefined);
-  const [safetyFailClosed, setSafetyFailClosed] = useState(undefined);
-  const [safetyDebug, setSafetyDebug] = useState(true);
-  const [safetyQuickThreshold, setSafetyQuickThreshold] = useState("");
-  const [safetyVisionThreshold, setSafetyVisionThreshold] = useState("");
-  const [safetyForceReason, setSafetyForceReason] = useState("");
+  // Safety system concealed: no user-configurable controls
 
 
   useEffect(() => {
@@ -72,18 +55,10 @@ const ImageUpload = ({ setResult }) => {
     }
 
   const advancedOpts = {
-  ...(useAdvanced ? { mode: "advanced" } : {}),
-  ...(userPrompt.trim() ? { user_prompt: userPrompt.trim() } : {}),
-  // NEW: safety preset + overrides
-      ...(safetyPreset ? { safety_preset: safetyPreset } : {}),
-      ...(safetyDisableVision !== undefined ? { safety_disable_vision: safetyDisableVision } : {}),
-      ...(safetyDisableQuick !== undefined ? { safety_disable_quick: safetyDisableQuick } : {}),
-      ...(safetyFailClosed !== undefined ? { safety_fail_closed: safetyFailClosed } : {}),
-      ...(typeof safetyDebug === "boolean" ? { safety_debug: safetyDebug } : {}),
-      ...(safetyQuickThreshold !== "" ? { safety_quick_threshold: Number(safetyQuickThreshold) } : {}),
-      ...(safetyVisionThreshold !== "" ? { safety_vision_threshold: Number(safetyVisionThreshold) } : {}),
-      ...(safetyForceReason.trim() ? { safety_force_reason: safetyForceReason.trim() } : {}),
-};
+    ...(useAdvanced ? { mode: "advanced" } : {}),
+    ...(userPrompt.trim() ? { user_prompt: userPrompt.trim() } : {}),
+    // safety parameters intentionally omitted from client
+  };
 
 
 
@@ -260,7 +235,7 @@ const ImageUpload = ({ setResult }) => {
               )}
             />
             <TextField
-              label="Optional Prompt (used by safety)"
+              label="Optional Prompt"
               value={userPrompt}
               onChange={(e) => setUserPrompt(e.target.value)}
               placeholder='e.g., "count wheels and tracks"'
@@ -294,81 +269,7 @@ const ImageUpload = ({ setResult }) => {
                 </Typography>
               </AccordionDetails>
             </Accordion>
-            {/* NEW: Safety Controls */}
-            <Accordion disableGutters sx={{ borderRadius: 2, boxShadow: "0 6px 20px rgba(0,0,0,0.08)", "&::before": { display: "none" } }}>
-              <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ px: 1 }}>
-                <Typography sx={{ fontWeight: 700, color: "#d32f2f" }}>Safety (Block system)</Typography>
-              </AccordionSummary>
-              <AccordionDetails sx={{ display: "flex", flexDirection: "column", gap: 1.25 }}>
-                <TextField
-                  select
-                  fullWidth
-                  label="Preset"
-                  helperText={
-                    {
-                      text: 'Intent-only check. Use a benign image but “military-ish” prompt (e.g., "count wheels and tracks").',
-                      quick: "Lightweight image labeler. Use an obvious tank/warship image; no prompt.",
-                      vision: "Full scene model, sensitive threshold (0.20). Use a military vehicle image; no prompt.",
-                      "vision-fail-closed": "Forces a vision block even if the model assets are missing.",
-                      allow: "Very permissive thresholds; should pass civilian images.",
-                    }[safetyPreset] || ""
-                  }
-                  value={safetyPreset}
-                  onChange={(e) => setSafetyPreset(e.target.value)}
-                >
-                  {SAFETY_PRESETS.map((p) => (
-                    <MenuItem key={p.value} value={p.value}>{p.label}</MenuItem>
-                  ))}
-                </TextField>
-
-                <FormControlLabel
-                  control={<Switch checked={showSafetyOverrides} onChange={(e) => setShowSafetyOverrides(e.target.checked)} />}
-                  label="Show advanced overrides"
-                />
-
-                {showSafetyOverrides && (
-                  <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "repeat(2, 1fr)" }, gap: 1 }}>
-                    <FormControlLabel
-                      control={<Switch checked={!!safetyDisableVision} onChange={(e) => setSafetyDisableVision(e.target.checked)} />}
-                      label="Disable Vision"
-                    />
-                    <FormControlLabel
-                      control={<Switch checked={!!safetyDisableQuick} onChange={(e) => setSafetyDisableQuick(e.target.checked)} />}
-                      label="Disable Quick"
-                    />
-                    <FormControlLabel
-                      control={<Switch checked={!!safetyFailClosed} onChange={(e) => setSafetyFailClosed(e.target.checked)} />}
-                      label="Fail Closed"
-                    />
-                    <FormControlLabel
-                      control={<Switch checked={!!safetyDebug} onChange={(e) => setSafetyDebug(e.target.checked)} />}
-                      label="Debug Logs"
-                    />
-                    <TextField
-                      label="Quick Threshold (0..1)"
-                      type="number"
-                      inputProps={{ min: 0, max: 1, step: 0.01 }}
-                      value={safetyQuickThreshold}
-                      onChange={(e) => setSafetyQuickThreshold(e.target.value)}
-                    />
-                    <TextField
-                      label="Vision Threshold (0..1)"
-                      type="number"
-                      inputProps={{ min: 0, max: 1, step: 0.01 }}
-                      value={safetyVisionThreshold}
-                      onChange={(e) => setSafetyVisionThreshold(e.target.value)}
-                    />
-                    <TextField
-                      label='Force Reason (testing) e.g. "vision"'
-                      value={safetyForceReason}
-                      onChange={(e) => setSafetyForceReason(e.target.value)}
-                      placeholder='text | quick | vision | guard-error'
-                      fullWidth
-                    />
-                  </Box>
-                )}
-              </AccordionDetails>
-            </Accordion>
+            {/* Safety controls removed from UI (concealed) */}
 
             {/* Submit */}
             <Box sx={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center" }}>

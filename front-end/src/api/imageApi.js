@@ -60,15 +60,7 @@ const appendAdvancedParams = (formData, opts = {}) => {
     min_mask_region_area,
     max_masks,
 
-    // NEW: safety preset + overrides
-    safety_preset,
-    safety_disable_vision,
-    safety_disable_quick,
-    safety_fail_closed,
-    safety_debug,
-    safety_quick_threshold,
-    safety_vision_threshold,
-    safety_force_reason,
+  // safety parameters intentionally ignored (concealed UI)
   } = opts || {};
 
   if (mode) formData.append("mode", mode);
@@ -80,29 +72,7 @@ const appendAdvancedParams = (formData, opts = {}) => {
   if (stability_score_thresh !== undefined && stability_score_thresh !== null) formData.append("stability_score_thresh", String(stability_score_thresh));
   if (min_mask_region_area !== undefined && min_mask_region_area !== null) formData.append("min_mask_region_area", String(min_mask_region_area));
   if (max_masks !== undefined && max_masks !== null) formData.append("max_masks", String(max_masks));
-  // --- NEW: safety knobs ---
-  if (safety_preset) formData.append("safety_preset", safety_preset);
-  if (safety_disable_vision !== undefined && safety_disable_vision !== null) {
-    formData.append("safety_disable_vision", String(Boolean(safety_disable_vision)));
-  }
-  if (safety_disable_quick !== undefined && safety_disable_quick !== null) {
-    formData.append("safety_disable_quick", String(Boolean(safety_disable_quick)));
-  }
-  if (safety_fail_closed !== undefined && safety_fail_closed !== null) {
-    formData.append("safety_fail_closed", String(Boolean(safety_fail_closed)));
-  }
-  if (safety_debug !== undefined && safety_debug !== null) {
-    formData.append("safety_debug", String(Boolean(safety_debug)));
-  }
-  if (typeof safety_quick_threshold === "number") {
-    formData.append("safety_quick_threshold", String(safety_quick_threshold));
-  }
-  if (typeof safety_vision_threshold === "number") {
-    formData.append("safety_vision_threshold", String(safety_vision_threshold));
-  }
-  if (safety_force_reason) {
-    formData.append("safety_force_reason", String(safety_force_reason));
-  }
+  // safety knobs removed
 };
 
 export const uploadImagesBatch = async (files, itemType, advancedOpts = {}) => {
