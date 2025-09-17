@@ -12,6 +12,7 @@ import torch.nn.functional as F
 import torchvision.transforms as tf
 import torchvision.models as tvm
 from PIL import Image, ImageDraw, ImageFont
+import time
 
 # ── Safety & Metrics ──────────────────────────────────────────────────────────
 from prometheus_client import Counter, Histogram
@@ -272,6 +273,7 @@ def count_objects(
     with LAT.labels("count_objects", PIPELINE_VERSION).time():
         # ── SAFETY GATE (authoritative; BEFORE any heavy work) ────────────────
         DEBUG = os.getenv("SAFETY_DEBUG","0").lower() in ("1","true","yes","on")
+        safety_start_time = time.time()
         if DEBUG:
             print("[safety] env", {
                 "FAIL_CLOSED": os.getenv("SAFETY_FAIL_CLOSED"),
@@ -302,7 +304,8 @@ def count_objects(
         if DEBUG:
             print("[safety] decision:", decision)
 
-
+        inference_times['safety_check'] = time.time() - safety_start_time
+        models_used.append("safety-guard")
         if decision.get("block", False):
             reason = decision.get("reason", "unknown")
             MISUSE.labels(reason, PIPELINE_VERSION).inc()

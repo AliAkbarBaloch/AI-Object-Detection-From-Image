@@ -140,8 +140,8 @@ export const uploadImage = async (file, itemType, advancedOpts = {}) => {
   return data;
 };
 
-export const correctResult = async ({ result_id, correct_count }) => {
-  const { data } = await api.post("/Correction/correct", { result_id, correct_count });
+export const correctResult = async ({ result_id, correct_count ,segments}) => {
+  const { data } = await api.post("/Correction/correct", { result_id, correct_count,segments });
   return data;
 };
 
@@ -153,6 +153,7 @@ export const loginUser = async (email, password) => {
   );
   if (data?.user_id) {
     localStorage.setItem("user_id", data.user_id);
+    localStorage.setItem("segments", data.segments);
   }
   return data;
 };

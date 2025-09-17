@@ -4,6 +4,11 @@ from datasets import load_dataset
 from transformers import ViTForImageClassification, ViTImageProcessor, TrainingArguments, Trainer
 import evaluate
 import transformers as tfv
+from prometheus_client import Gauge ,start_http_server
+
+VAL_ACCURACY  = Gauge("safety_model_val_accuracy",  "Validation accuracy of Safety model")
+VAL_PRECISION = Gauge("safety_model_val_precision", "Validation precision of Safety model")
+VAL_RECALL    = Gauge("safety_model_val_recall",    "Validation recall of Safety model")
 
 labels   = {"civilian": 0, "military": 1}
 id2label = {v: k for k, v in labels.items()}
@@ -71,6 +76,8 @@ except TypeError:
 args = TrainingArguments(**{**common_kwargs, **extra})
 
 metric = evaluate.load("accuracy")
+metric_prec = evaluate.load("precision")
+metric_rec = evaluate.load("recall")
 def compute_metrics(p):
     preds = np.argmax(p.predictions, axis=1)
     return metric.compute(predictions=preds, references=p.label_ids)
@@ -84,13 +91,25 @@ trainer = Trainer(
     compute_metrics=compute_metrics
 )
 
+
+
 trainer.train()
 if val_ds is not None:
     try:
         trainer.evaluate()
+        val_metrics = trainer.evaluate()
+        if "eval_accuracy" in val_metrics:
+            VAL_ACCURACY.set(val_metrics["eval_accuracy"])
+            print("Validation accuracy:", val_metrics["eval_accuracy"])
+        if "eval_precision" in val_metrics:
+            VAL_PRECISION.set(val_metrics["eval_precision"])
+            print("Validation precision:", val_metrics["eval_precision"])
+        if "eval_recall" in val_metrics:
+            VAL_RECALL.set(val_metrics["eval_recall"])
+            print("Validation recall:", val_metrics["eval_recall"])
     except Exception:
         pass
-
+start_http_server(5000)
 save_dir = os.environ.get("SAFETY_MODEL_DIR", "artifacts/safety_model")
 os.makedirs(save_dir, exist_ok=True)
 model.save_pretrained(save_dir)

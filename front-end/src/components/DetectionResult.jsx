@@ -387,13 +387,15 @@ const DetectionResult = ({ result }) => {
   // early return AFTER hooks so hooks are not conditional
   if (!dat) return null;
 
-  const handleCorrection = async (result_id) => {
+  const handleCorrection = async (result_id,segments) => {
     if (!result_id) return enqueueSnackbar("Invalid result id", { variant: "warning" });
     const correctCount = correctCounts[result_id];
     if (correctCount === undefined || correctCount === "")
       return enqueueSnackbar("Please enter a correct count", { variant: "warning" });
     try {
-      await correctResult({ result_id, correct_count: Number(correctCount) });
+      await correctResult({ result_id, correct_count: Number(correctCount), segments });
+      console.log(segments);
+      
       setUserCorrections((prev) => ({ ...prev, [result_id]: Number(correctCount) }));
       enqueueSnackbar("Correction saved", { variant: "success" });
     } catch (err) {
@@ -432,7 +434,7 @@ const DetectionResult = ({ result }) => {
               : res.image_path
               ? `${API_BASE}/${res.image_path}`
               : null;
-
+            const segments = res.segments || localStorage.getItem("segments") || 0;
             const segmentation_src = res.segmentation_url
               ? res.segmentation_url
               : res.segmentation_image_path
@@ -444,6 +446,7 @@ const DetectionResult = ({ result }) => {
               : res.matched_segments_merged_path
               ? `${API_BASE}/${res.matched_segments_merged_path}`
               : null;
+            
 
             const matches = normalizeMatches(res);
             const counter = res.count !== undefined ? res.count : res.model_count;
@@ -675,7 +678,7 @@ const DetectionResult = ({ result }) => {
                   />
                   <Button
                     variant="contained"
-                    onClick={() => handleCorrection(rid)}
+                    onClick={() => handleCorrection(rid,segments)}
                     fullWidth
                     sx={{
                       py: { xs: 0.9, sm: 1.1 },

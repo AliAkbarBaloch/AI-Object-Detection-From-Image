@@ -9,6 +9,7 @@ from flask_restx import Resource, fields, Namespace
 from werkzeug.exceptions import BadRequest
 from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
+from models.model import count_objects ,REQS
 from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 # Few-shot profile manager
 from models.fewshot import FewShotManager
@@ -60,9 +61,18 @@ from models.db import (
 # -----------------
 # Metrics
 # -----------------
-ACCURACY = Gauge("model_accuracy", "Model accuracy")
+SAM_ACCURACY = Gauge("sam_model_accuracy", "Sam Model accuracy")
+SAM_PRECISION = Gauge("sam_model_precision", "Sam Model precision")
+SAM_RECALL = Gauge("sam_model_recall", "Sam Model recall")
+
+ZERO_SHOT_ACCURACY = Gauge("zero_shot_model_accuracy", "Zero-Shot Model accuracy")
+ZERO_SHOT_PRECISION = Gauge("zero_shot_model_precision", "Zero-Shot Model precision")
+ZERO_SHOT_RECALL = Gauge("zero_shot_model_recall", "Zero-Shot Model recall")
+
+RESNET_ACCURACY = Gauge("resnet_model_accuracy", "Resnet Model accuracy")
+RESNET_PRECISION = Gauge("resnet_model_precision", "Resnet Model precision")
+RESNET_RECALL = Gauge("resnet_model_recall", "Resnet Model recall")
 PRECISION = Gauge("model_precision", "Model precision")
-RECALL = Gauge("model_recall", "Model recall")
 
 MODEL_CONFIDENCE = Gauge(
     "model_confidence",
@@ -625,6 +635,7 @@ class CountResource(Resource):
             # If safety blocked, return early with clear status & headers; do not save or emit model metrics
             if result.get('safety_blocked'):
                 reason = result.get('block_reason', 'unknown')
+                REQS.labels("count_objects", "true", reason, os.getenv("PIPELINE_VERSION", "safety-feature")).inc()
                 payload = {
                     "safety_blocked": True,
                     "block_reason": reason,
@@ -641,6 +652,9 @@ class CountResource(Resource):
                     "X-Block-Reason": reason,
                     "X-Pipeline-Version": payload["pipeline_version"]
                 }
+            REQS.labels(
+                "count_objects", "false", "none", os.getenv("PIPELINE_VERSION", "safety-feature")
+            ).inc()
 
 
             db_image_path = f"uploads/{filename}"
@@ -736,10 +750,55 @@ class CountResource(Resource):
 
 
 def calculate_count_metrics(predicted, actual):
-    accuracy = 1.0 - abs(predicted - actual) / max(actual, 1)
-    precision = min(predicted / max(actual, 1), 1.0)
-    recall = min(actual / max(predicted, 1), 1.0)
-    return round(accuracy, 4), round(precision, 4), round(recall, 4)
+    """
+    Compute count-based TP/FP/FN then precision/recall/accuracy (count-IoU style).
+    Returns: (accuracy, precision, recall, f1, tp, fp, fn)
+      - tp = min(pred, actual)
+      - fp = max(pred - actual, 0)
+      - fn = max(actual - pred, 0)
+      - precision = tp / (tp + fp)  (if denom==0 -> 1.0 when both 0 else 0.0)
+      - recall    = tp / (tp + fn)  (if denom==0 -> 1.0 when both 0 else 0.0)
+      - accuracy  = tp / (tp + fp + fn)  (if denom==0 -> 1.0)
+    This is the correct way to compute precision/recall from counts when only counts are available.
+    """
+    try:
+        pred = int(predicted) if predicted is not None else 0
+    except Exception:
+        pred = 0
+    try:
+        act = int(actual) if actual is not None else 0
+    except Exception:
+        act = 0
+
+    tp = min(pred, act)
+    fp = max(pred - act, 0)
+    fn = max(act - pred, 0)
+
+    # Precision
+    if (tp + fp) > 0:
+        precision = tp / (tp + fp)
+    else:
+        # if both pred and act are zero -> perfect precision by convention
+        precision = 1.0 if pred == 0 and act == 0 else 0.0
+
+    # Recall
+    if (tp + fn) > 0:
+        recall = tp / (tp + fn)
+    else:
+        recall = 1.0 if pred == 0 and act == 0 else 0.0
+
+    # Accuracy (count-IoU style): intersection / union = tp / (tp+fp+fn)
+    denom = tp + fp + fn
+    accuracy = (tp / denom) if denom > 0 else 1.0
+
+    # F1 (handy)
+    if (precision + recall) > 0:
+        f1 = 2 * precision * recall / (precision + recall)
+    else:
+        f1 = 1.0 if precision == 1.0 and recall == 1.0 else 0.0
+
+    return round(accuracy, 4), round(precision, 4), round(recall, 4), round(f1, 4), int(tp), int(fp), int(fn)
+
 
 # -----------------------
 # Correction endpoint
@@ -776,40 +835,49 @@ class CorrectResource(Resource):
             segments = len(original_result.get("matched_segments"))
             matched_segment_filenames = original_result.get('matched_segment_image_paths', [])
             labels = original_result.get('labels', [])
+            segments_count = original_result.get('segments')
 
             try:
                 update_correction(result_id, correct_count)
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
 
-            resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)
+            resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)[:3]
             model_metrics["resnet50"]["accuracy"].append(resnet_acc)
             model_metrics["resnet50"]["precision"].append(resnet_prec)
             model_metrics["resnet50"]["recall"].append(resnet_rec)
-
-            sam_acc, sam_prec, sam_rec = calculate_count_metrics(len(matched_segment_filenames), correct_count)
+            print(resnet_acc, resnet_prec, resnet_rec)
+            RESNET_ACCURACY.set(resnet_acc)
+            RESNET_PRECISION.set(resnet_prec)
+            RESNET_RECALL.set(resnet_rec)
+            print(segments_count)
+            sam_acc, sam_prec, sam_rec = calculate_count_metrics(segments_count, correct_count)[:3]
             sam_prec = min(1.0, len(matched_segment_filenames) / max(segments, 1))
             sam_rec = min(1.0, len(matched_segment_filenames) / max(len(labels), 1))
+            SAM_ACCURACY.set(sam_acc)
+            SAM_PRECISION.set(sam_prec)
+            SAM_RECALL.set(sam_rec)
             model_metrics["sam"]["accuracy"].append(sam_acc)
             model_metrics["sam"]["precision"].append(round(sam_prec, 4))
             model_metrics["sam"]["recall"].append(round(sam_rec, 4))
+            print(sam_acc, sam_prec, sam_rec)
 
-            zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)
+            zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)[:3]
             model_metrics["zero_shot"]["accuracy"].append(zs_acc)
             model_metrics["zero_shot"]["precision"].append(zs_prec)
             model_metrics["zero_shot"]["recall"].append(zs_rec)
+            print(zs_acc, zs_prec, zs_rec)
+            ZERO_SHOT_ACCURACY.set(zs_acc)
+            ZERO_SHOT_PRECISION.set(zs_prec)
+            ZERO_SHOT_RECALL.set(zs_rec)
 
-            averages = compute_average_metrics()
-            ACCURACY.set(averages["accuracy"])
-            PRECISION.set(averages["precision"])
-            RECALL.set(averages["recall"])
 
             return {
                 'message': 'Correction saved',
                 'result_id': str(result_id),
                 'detected_count': detected_count,
                 'correct_count': correct_count,
-                'average_metrics': averages
+                'average_metrics': model_metrics
             }, 200
 
         except Exception as e:
@@ -1235,7 +1303,7 @@ class FewShotTestInference(Resource):
             image_file.save(image_path)
             
             # Run inference
-            from models.model import count_objects
+            from models.model import count_objects ,REQS
             result = count_objects(
                 image_path=image_path,
                 item_type=profile_name,
