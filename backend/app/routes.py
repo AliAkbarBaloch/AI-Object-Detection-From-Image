@@ -65,6 +65,8 @@ SAM_ACCURACY = Gauge("sam_model_accuracy", "Sam Model accuracy")
 SAM_PRECISION = Gauge("sam_model_precision", "Sam Model precision")
 SAM_RECALL = Gauge("sam_model_recall", "Sam Model recall")
 
+SAFETY_MODEL_ACCURACY = Gauge("safety_model_accuracy", "Accuracy of Safety model from metrics.json")
+
 ZERO_SHOT_ACCURACY = Gauge("zero_shot_model_accuracy", "Zero-Shot Model accuracy")
 ZERO_SHOT_PRECISION = Gauge("zero_shot_model_precision", "Zero-Shot Model precision")
 ZERO_SHOT_RECALL = Gauge("zero_shot_model_recall", "Zero-Shot Model recall")
@@ -785,6 +787,7 @@ def calculate_count_metrics(predicted, actual):
     # Recall
     if (tp + fn) > 0:
         recall = tp / (tp + fn)
+        print("recall calc","tp :", tp, "fn ",fn, "recall ",recall)
     else:
         recall = 1.0 if pred == 0 and act == 0 else 0.0
 
@@ -996,6 +999,29 @@ def _abs_list_to_urls(abs_paths):
 # -----------------------
 # Prometheus
 # -----------------------
+import json
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# BASE_DIR = group-2/
+METRICS_PATH = os.path.join(BASE_DIR, "artifacts", "metrics.json")
+
+
+def load_safety_metrics():
+    """Load safety model metrics.json and update Prometheus gauges."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(base_dir, "artifacts", "metrics.json")
+    print("path", path)
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path) as f:
+            data = json.load(f)
+            print(data)
+            if "accuracy" in data:
+                SAFETY_MODEL_ACCURACY.set(data["accuracy"])
+    except Exception as e:
+        print(f"Error loading safety metrics: {e}")
+
+load_safety_metrics()
 @app.route("/metrics")
 def metrics():
     return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
