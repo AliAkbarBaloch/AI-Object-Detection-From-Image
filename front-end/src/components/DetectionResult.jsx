@@ -54,6 +54,128 @@ function Thumb({ data }) {
     </Box>
   );
 }
+function BlockedBanner({ res }) {
+  const reason = res.block_reason || "unknown";
+  const msg = res.message || "Request blocked by safety policy.";
+  const pipeline = res.pipeline_version || "safety-feature";
+  const img = res.image_url; // batch returns this; single may not
+  const details = res.details || {};
+
+  const quickScore = typeof details.quick_score === "number" ? details.quick_score : null;
+  const milProb = typeof details.military_prob === "number" ? details.military_prob : null;
+
+
+  return (
+    <Card
+      sx={{
+        width: "100%",
+        height: "100%",
+        display: "grid",
+        gridTemplateRows: "auto 1fr auto",
+        gap: 1,
+        p: { xs: 1.25, sm: 2 },
+        borderRadius: 2,
+        background: "#fff",
+        boxShadow: "0 8px 40px rgba(0,0,0,0.10)",
+        border: "2px solid #ef9a9a",
+      }}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+          bgcolor: "#ffebee",
+          color: "#b71c1c",
+          borderRadius: 2,
+          px: 1.25,
+          py: 1,
+          fontWeight: 800,
+        }}
+      >
+        <Typography variant="h6" sx={{ fontWeight: 900 }}>
+          Request Blocked
+        </Typography>
+      </Box>
+
+      <Box sx={{ display: "flex", gap: 1.25, minHeight: 0 }}>
+        <Box
+          sx={{
+            flex: 1.25,
+            minWidth: 300,
+            minHeight: 180,
+            borderRadius: 2.5,
+            background: "#fbe9e7",
+            overflow: "hidden",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            p: 1,
+          }}
+        >
+          {img ? (
+            <img
+              src={img}
+              alt="Uploaded"
+              style={{ width: "100%", height: "100%", objectFit: "contain", display: "block" }}
+            />
+          ) : (
+            <Typography variant="body2" sx={{ color: "#b71c1c" }}>
+              (No preview available)
+            </Typography>
+          )}
+        </Box>
+
+        <Box
+          sx={{
+            flex: 1,
+            borderRadius: 2,
+            background: "#fff",
+            border: "1px dashed #ef9a9a",
+            p: 1,
+            display: "flex",
+            flexDirection: "column",
+            gap: 1,
+          }}
+        >
+          <Typography variant="subtitle1" sx={{ fontWeight: 800, color: "#b71c1c" }}>
+            {msg}
+          </Typography>
+          {/* <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            <Chip size="small" color="error" label={`reason: ${reason}`} />
+            <Chip size="small" variant="outlined" label={`pipeline: ${pipeline}`} />
+            {res.item_type && <Chip size="small" variant="outlined" label={`item: ${res.item_type}`} />}
+            {res.user_prompt && <Chip size="small" variant="outlined" label={`prompt: ${res.user_prompt}`} />}
+          </Box> */}
+          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+            <Chip size="small" color="error" label={`reason: ${reason}`} />
+            <Chip size="small" variant="outlined" label={`pipeline: ${pipeline}`} />
+            {res.item_type && <Chip size="small" variant="outlined" label={`item: ${res.item_type}`} />}
+            {res.user_prompt && <Chip size="small" variant="outlined" label={`prompt: ${res.user_prompt}`} />}
+            {quickScore !== null && <Chip size="small" variant="outlined" label={`quick_score: ${quickScore.toFixed(3)}`} />}
+            {milProb !== null && <Chip size="small" variant="outlined" label={`military_prob: ${milProb.toFixed(3)}`} />}
+          </Box>
+          <Typography variant="caption" sx={{ color: "#7f0000" }}>
+            Please try a different, clearly civilian image and benign prompt.
+          </Typography>
+        </Box>
+      </Box>
+
+      <Box sx={{ mt: 1 }}>
+        <Typography variant="caption" sx={{ color: "#444" }}>
+          If you think this was a mistake, contact support with the time and pipeline version shown above.
+        </Typography>
+        <Typography variant="caption" sx={{ mt: 0.5, display: "block" }}>
+          Learn more about block reasons in{" "}
+          <a href={`${API_BASE}/Safety/reasons`} target="_blank" rel="noreferrer">
+            Safety → reasons
+          </a>.
+        </Typography>
+      </Box>
+    </Card>
+  );
+}
+
 
 /* ---------------------------------
    Few-shot exemplars fetch + strip
@@ -265,13 +387,15 @@ const DetectionResult = ({ result }) => {
   // early return AFTER hooks so hooks are not conditional
   if (!dat) return null;
 
-  const handleCorrection = async (result_id) => {
+  const handleCorrection = async (result_id,segments) => {
     if (!result_id) return enqueueSnackbar("Invalid result id", { variant: "warning" });
     const correctCount = correctCounts[result_id];
     if (correctCount === undefined || correctCount === "")
       return enqueueSnackbar("Please enter a correct count", { variant: "warning" });
     try {
-      await correctResult({ result_id, correct_count: Number(correctCount) });
+      await correctResult({ result_id, correct_count: Number(correctCount), segments });
+      console.log(segments);
+      
       setUserCorrections((prev) => ({ ...prev, [result_id]: Number(correctCount) }));
       enqueueSnackbar("Correction saved", { variant: "success" });
     } catch (err) {
@@ -299,13 +423,18 @@ const DetectionResult = ({ result }) => {
         <Box sx={{ width: "100%", flex: 1, display: "flex", flexDirection: "column", gap: 1, minHeight: 0 }}>
           {paginatedResults.map((res, idx) => {
             const globalIdx = (page - 1) * perPage + idx;
+            // NEW: blocked card (single or batch)
+          if (res?.safety_blocked) {
+            return <BlockedBanner key={`blocked-${globalIdx}`} res={res} />;
+          }
+
 
             const image_src = res.image_url
               ? res.image_url
               : res.image_path
               ? `${API_BASE}/${res.image_path}`
               : null;
-
+            const segments = res.segments || localStorage.getItem("segments") || 0;
             const segmentation_src = res.segmentation_url
               ? res.segmentation_url
               : res.segmentation_image_path
@@ -317,6 +446,7 @@ const DetectionResult = ({ result }) => {
               : res.matched_segments_merged_path
               ? `${API_BASE}/${res.matched_segments_merged_path}`
               : null;
+            
 
             const matches = normalizeMatches(res);
             const counter = res.count !== undefined ? res.count : res.model_count;
@@ -548,7 +678,7 @@ const DetectionResult = ({ result }) => {
                   />
                   <Button
                     variant="contained"
-                    onClick={() => handleCorrection(rid)}
+                    onClick={() => handleCorrection(rid,segments)}
                     fullWidth
                     sx={{
                       py: { xs: 0.9, sm: 1.1 },

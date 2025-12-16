@@ -17,7 +17,8 @@ api = Api(
     )
 app.api = api 
 
-from app import routes
+# from app import routes
+from . import routes  # This must be after api is created!
 
 @app.errorhandler(BadRequest)
 def handle_bad_request(e):

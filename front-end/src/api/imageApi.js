@@ -53,19 +53,26 @@ const appendAdvancedParams = (formData, opts = {}) => {
   const {
     mode, // "basic" | "advanced"
     // NOTE: few_shot_profile intentionally not used anymore — backend derives from item_type
+    user_prompt,
     points_per_side,
     pred_iou_thresh,
     stability_score_thresh,
     min_mask_region_area,
     max_masks,
+
+  // safety parameters intentionally ignored (concealed UI)
   } = opts || {};
 
   if (mode) formData.append("mode", mode);
+  if (typeof user_prompt === "string" && user_prompt.trim().length > 0) {
+    formData.append("user_prompt", user_prompt.trim());
+  }
   if (points_per_side !== undefined && points_per_side !== null) formData.append("points_per_side", String(points_per_side));
   if (pred_iou_thresh !== undefined && pred_iou_thresh !== null) formData.append("pred_iou_thresh", String(pred_iou_thresh));
   if (stability_score_thresh !== undefined && stability_score_thresh !== null) formData.append("stability_score_thresh", String(stability_score_thresh));
   if (min_mask_region_area !== undefined && min_mask_region_area !== null) formData.append("min_mask_region_area", String(min_mask_region_area));
   if (max_masks !== undefined && max_masks !== null) formData.append("max_masks", String(max_masks));
+  // safety knobs removed
 };
 
 export const uploadImagesBatch = async (files, itemType, advancedOpts = {}) => {
@@ -103,8 +110,8 @@ export const uploadImage = async (file, itemType, advancedOpts = {}) => {
   return data;
 };
 
-export const correctResult = async ({ result_id, correct_count }) => {
-  const { data } = await api.post("/Correction/correct", { result_id, correct_count });
+export const correctResult = async ({ result_id, correct_count ,segments}) => {
+  const { data } = await api.post("/Correction/correct", { result_id, correct_count,segments });
   return data;
 };
 
@@ -116,6 +123,7 @@ export const loginUser = async (email, password) => {
   );
   if (data?.user_id) {
     localStorage.setItem("user_id", data.user_id);
+    localStorage.setItem("segments", data.segments);
   }
   return data;
 };

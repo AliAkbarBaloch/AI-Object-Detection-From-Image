@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { uploadImage, uploadImagesBatch, listAllLabels } from "../api/imageApi";
 import {
   Card, CardContent, Button, Typography, Box, TextField, Autocomplete, Chip,
-  Accordion, AccordionSummary, AccordionDetails, Switch, FormControlLabel
+  Accordion, AccordionSummary, AccordionDetails, Switch, FormControlLabel, MenuItem
 } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import CloudUploadIcon from "@mui/icons-material/CloudUpload";
@@ -13,7 +13,6 @@ import { useNavigate } from "react-router-dom";
 const DEFAULT_OPTIONS = [
   "car","cat","tree","dog","building","person","sky","ground","hardware","headphone",
 ];
-
 const ImageUpload = ({ setResult }) => {
   const [files, setFiles] = useState([]);
   const [itemType, setItemType] = useState("");
@@ -25,6 +24,9 @@ const ImageUpload = ({ setResult }) => {
   const [useAdvanced, setUseAdvanced] = useState(false);
 
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
+  const [userPrompt, setUserPrompt] = useState("");
+  // Safety system concealed: no user-configurable controls
+
 
   useEffect(() => {
     (async () => {
@@ -52,7 +54,13 @@ const ImageUpload = ({ setResult }) => {
       return;
     }
 
-    const advancedOpts = useAdvanced ? { mode: "advanced" } : {};
+  const advancedOpts = {
+    ...(useAdvanced ? { mode: "advanced" } : {}),
+    ...(userPrompt.trim() ? { user_prompt: userPrompt.trim() } : {}),
+    // safety parameters intentionally omitted from client
+  };
+
+
 
     try {
       setLoading(true);
@@ -76,6 +84,33 @@ const ImageUpload = ({ setResult }) => {
         setTimeout(() => {
           navigate(`/upload-samples?item_type=${encodeURIComponent(it)}`);
         }, 5000);
+        return;
+      }
+      // B) NEW: safety blocked (single upload path)
+      if (status === 403 && err?.response?.data?.safety_blocked) {
+        const payload = err.response.data;
+
+        // Single upload only: attach a local preview (because the single /count
+        // 403 body doesn’t include image_url by default)
+        let previewUrl = null;
+        try {
+          if (files && files.length === 1) {
+            previewUrl = URL.createObjectURL(files[0]);
+          }
+        } catch {}
+
+        const blockedResult = {
+          ...payload,
+          // Ensure the consumer code has a place to find an image
+          image_url: payload.image_url || previewUrl || null,
+          results: undefined, // normalize to single
+        };
+
+        // Bubble this into the same viewer used for normal results
+        setResult(blockedResult);
+        navigate("/detection-result", { state: { result: blockedResult } });
+
+        enqueueSnackbar(payload.message || "Request blocked by safety policy.", { variant: "warning" });
         return;
       }
       const serverMsg =
@@ -199,6 +234,13 @@ const ImageUpload = ({ setResult }) => {
                 <TextField {...params} label="Item Type" placeholder="Select or type a label (e.g., dog)" />
               )}
             />
+            <TextField
+              label="Optional Prompt"
+              value={userPrompt}
+              onChange={(e) => setUserPrompt(e.target.value)}
+              placeholder='e.g., "count wheels and tracks"'
+              fullWidth
+            />
 
             {/* Advanced Options (no profile picker anymore) */}
             <Accordion
@@ -227,6 +269,7 @@ const ImageUpload = ({ setResult }) => {
                 </Typography>
               </AccordionDetails>
             </Accordion>
+            {/* Safety controls removed from UI (concealed) */}
 
             {/* Submit */}
             <Box sx={{ display: "flex", flexDirection: "row", gap: 2, alignItems: "center" }}>

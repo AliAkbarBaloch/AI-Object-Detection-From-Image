@@ -1,7 +1,28 @@
 # .gitignore for large files and common Python artifacts
 # Ignore model weights and large data
 backend/models/*.pth
+backend/models/*.pt
+backend/models/*.bin
+backend/models/*.ckpt
+backend/scripts/*.pth
+backend/scripts/*.pt
+backend/scripts/*.bin
+backend/scripts/*.ckpt
+backend/safety/*.pth
+backend/safety/*.pt
+backend/safety/*.bin
+backend/safety/*.ckpt
+backend/safety/__pycache__/
+backend/safety/*.pyc
 backend/uploads/*
+
+# Ignore large model files
+backend/data/fewshot/**/*.pt
+artifacts/safety_model/*.safetensors
+artifacts/safety_model/model.safetensors
+
+# Ignore .env files
+backend/.env
 
 # Node / frontend
 node_modules/

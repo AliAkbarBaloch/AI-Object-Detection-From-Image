@@ -2,12 +2,14 @@
 import os
 import uuid
 import time
-from app import app
+# from app import app
+from . import app
 from flask import request, jsonify, send_from_directory
 from flask_restx import Resource, fields, Namespace
 from werkzeug.exceptions import BadRequest
 from werkzeug.utils import secure_filename
 from werkzeug.datastructures import FileStorage
+from models.model import count_objects ,REQS
 from prometheus_client import Gauge, Histogram, generate_latest, CONTENT_TYPE_LATEST
 # Few-shot profile manager
 from models.fewshot import FewShotManager
@@ -59,9 +61,20 @@ from models.db import (
 # -----------------
 # Metrics
 # -----------------
-ACCURACY = Gauge("model_accuracy", "Model accuracy")
+SAM_ACCURACY = Gauge("sam_model_accuracy", "Sam Model accuracy")
+SAM_PRECISION = Gauge("sam_model_precision", "Sam Model precision")
+SAM_RECALL = Gauge("sam_model_recall", "Sam Model recall")
+
+SAFETY_MODEL_ACCURACY = Gauge("safety_model_accuracy", "Accuracy of Safety model from metrics.json")
+
+ZERO_SHOT_ACCURACY = Gauge("zero_shot_model_accuracy", "Zero-Shot Model accuracy")
+ZERO_SHOT_PRECISION = Gauge("zero_shot_model_precision", "Zero-Shot Model precision")
+ZERO_SHOT_RECALL = Gauge("zero_shot_model_recall", "Zero-Shot Model recall")
+
+RESNET_ACCURACY = Gauge("resnet_model_accuracy", "Resnet Model accuracy")
+RESNET_PRECISION = Gauge("resnet_model_precision", "Resnet Model precision")
+RESNET_RECALL = Gauge("resnet_model_recall", "Resnet Model recall")
 PRECISION = Gauge("model_precision", "Model precision")
-RECALL = Gauge("model_recall", "Model recall")
 
 MODEL_CONFIDENCE = Gauge(
     "model_confidence",
@@ -122,6 +135,7 @@ count_parser = count_ns.parser()
 count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 count_parser.add_argument('image', location='files', type=FileStorage, required=True, help='Image file')
 count_parser.add_argument('mode', type=str, required=False, default='basic', help='basic or advanced')
+count_parser.add_argument('user_prompt', type=str, required=False, help='Optional free-form text the user entered')
 # NOTE: few_shot_profile is no longer required from client; backend derives from item_type if advanced
 count_parser.add_argument('few_shot_profile', type=str, required=False, help='(optional) legacy - ignored if advanced and empty')
 count_parser.add_argument('points_per_side', type=int, required=False)
@@ -134,6 +148,7 @@ batch_count_parser = count_ns.parser()
 batch_count_parser.add_argument('item_type', type=str, required=True, help='Type of item to count')
 batch_count_parser.add_argument('images', location='files', type=FileStorage, required=True, action='append', help='Image files')
 batch_count_parser.add_argument('mode', type=str, required=False, default='basic')
+batch_count_parser.add_argument('user_prompt', type=str, required=False)
 batch_count_parser.add_argument('few_shot_profile', type=str, required=False)
 batch_count_parser.add_argument('points_per_side', type=int, required=False)
 batch_count_parser.add_argument('pred_iou_thresh', type=float, required=False)
@@ -165,6 +180,92 @@ del_parser.add_argument('name', type=str, required=True, help='Profile name to d
 
 ex_parser = fewshot_ns.parser()
 ex_parser.add_argument("profile", type=str, required=True, help="Few-shot profile name")
+
+# ----------------- For Security ------------------
+# routes.py
+
+# --- augment parsers ---
+for P in (count_parser, batch_count_parser):
+    P.add_argument('safety_preset', type=str, required=False,
+                   help='One of: text | quick | vision | vision-fail-closed | allow')
+    P.add_argument('safety_disable_vision', type=str, required=False)
+    P.add_argument('safety_disable_quick', type=str, required=False)
+    P.add_argument('safety_fail_closed', type=str, required=False)
+    P.add_argument('safety_debug', type=str, required=False)
+    P.add_argument('safety_quick_threshold', type=float, required=False)
+    P.add_argument('safety_vision_threshold', type=float, required=False)
+    P.add_argument('safety_force_reason', type=str, required=False)  # optional testing shortcut
+
+def _to_bool(v):
+    return str(v).lower() in ("1","true","yes","on","y")
+
+def _derive_overrides(args):
+    """
+    Build a per-request overrides dict from query/form args, including presets.
+    """
+    preset = (args.get('safety_preset') or '').strip().lower()
+    o = {}
+
+    # Presets map exactly to the recipes you provided
+    if preset == "text":
+        o.update({
+            "disable_vision": True,
+            "disable_quick": True,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset == "quick":
+        o.update({
+            "disable_vision": True,
+            "disable_quick": False,
+            "quick_threshold": 0.05,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset == "vision":
+        o.update({
+            "disable_vision": False,
+            "disable_quick": True,
+            "vision_threshold": 0.20,
+            "fail_closed": False,
+            "debug": True,
+        })
+    elif preset in ("vision-fail-closed","fail-closed"):
+        o.update({
+            "disable_vision": False,
+            "disable_quick": True,
+            "fail_closed": True,
+            "debug": True,
+        })
+    elif preset in ("allow","normal","pass"):
+        o.update({
+            "enforce": False, 
+            "disable_vision": False,
+            "disable_quick": False,
+            "fail_closed": False,
+            "vision_threshold": 0.99,
+            "quick_threshold": 0.95,
+            "debug": True,
+        })
+
+    # Raw overrides win if supplied
+    if args.get('safety_disable_vision') is not None:
+        o["disable_vision"] = _to_bool(args.get('safety_disable_vision'))
+    if args.get('safety_disable_quick') is not None:
+        o["disable_quick"] = _to_bool(args.get('safety_disable_quick'))
+    if args.get('safety_fail_closed') is not None:
+        o["fail_closed"] = _to_bool(args.get('safety_fail_closed'))
+    if args.get('safety_debug') is not None:
+        o["debug"] = _to_bool(args.get('safety_debug'))
+    if args.get('safety_quick_threshold') is not None:
+        o["quick_threshold"] = float(args.get('safety_quick_threshold'))
+    if args.get('safety_vision_threshold') is not None:
+        o["vision_threshold"] = float(args.get('safety_vision_threshold'))
+    if args.get('safety_force_reason'):
+        o["force_reason"] = str(args.get('safety_force_reason')).strip().lower()
+
+    return o or None
+
 
 # -----------------
 # Helpers
@@ -371,10 +472,28 @@ class BatchCountResource(Resource):
                         item_type,
                         mode=mode,
                         sam_params=sam_params,
-                        few_shot_profile=few_shot_profile or None
+                        few_shot_profile=few_shot_profile or None,
+                        user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or ""),
+                        safety_overrides=_derive_overrides(args)
                     )
                 except Exception as e:
                     results.append({'filename': filename, 'error': f'Model error: {str(e)}'})
+                    continue
+                if result.get('safety_blocked'):
+                    # do NOT save to DB or compute metrics for this item
+                    host = request.host_url.rstrip('/')
+                    results.append({
+                        'filename': filename,
+                        'safety_blocked': True,
+                        'block_reason': result.get('block_reason'),
+                        'message': result.get('message') or 'Request blocked by safety policy.',
+                        'item_type': item_type,
+                        # give the UI something to show
+                        'image_url': f"{host}/uploads/{filename}",
+                        # optional: echo the user's prompt back
+                        'user_prompt': (args.get('user_prompt') or request.form.get('user_prompt') or None),
+                        'details': result.get('details', {}),
+                    })
                     continue
 
                 # for DB
@@ -509,11 +628,37 @@ class CountResource(Resource):
                     item_type,
                     mode=mode,
                     sam_params=sam_params,
-                    few_shot_profile=few_shot_profile or None
+                    few_shot_profile=few_shot_profile or None,
+                    user_prompt=(args.get('user_prompt') or request.form.get('user_prompt') or ""),
+                    safety_overrides=_derive_overrides(args)
                 )
                 
             except Exception as e:
                 return {'error': f'Model error: {str(e)}'}, 500
+            # If safety blocked, return early with clear status & headers; do not save or emit model metrics
+            if result.get('safety_blocked'):
+                reason = result.get('block_reason', 'unknown')
+                REQS.labels("count_objects", "true", reason, os.getenv("PIPELINE_VERSION", "safety-feature")).inc()
+                payload = {
+                    "safety_blocked": True,
+                    "block_reason": reason,
+                    "message": result.get("message") or "Request blocked by safety policy.",
+                    "pipeline_version": os.getenv("PIPELINE_VERSION", "safety-feature"),
+                    "item_type": item_type,
+                    "details": result.get("details", {}),
+                }
+                up = args.get('user_prompt') or request.form.get('user_prompt')
+                if up:
+                    payload["user_prompt"] = up
+                return payload, 403, {
+                    "X-Safety-Blocked": "1",
+                    "X-Block-Reason": reason,
+                    "X-Pipeline-Version": payload["pipeline_version"]
+                }
+            REQS.labels(
+                "count_objects", "false", "none", os.getenv("PIPELINE_VERSION", "safety-feature")
+            ).inc()
+
 
             db_image_path = f"uploads/{filename}"
             seg_filename = result.get('segmentation_filename')
@@ -550,15 +695,27 @@ class CountResource(Resource):
                 host, filename, seg_filename, matched_segment_image_paths, matched_segments_meta, merged_matches_path
             )
 
-            MODEL_CONFIDENCE.labels(label=item_type).set(result.get("count_confidence", 0.0))
+            # Patch: Avoid NoneType crash for Prometheus metric
+            conf_val = result.get("count_confidence", 0.0)
+            try:
+                conf_val = float(conf_val) if conf_val is not None else 0.0
+            except Exception:
+                conf_val = 0.0
+            MODEL_CONFIDENCE.labels(label=item_type).set(conf_val)
             from PIL import Image as _PILImage
             with _PILImage.open(image_path_abs) as img:
                 width, height = img.size
             IMAGE_WIDTH.set(width)
             IMAGE_HEIGHT.set(height)
 
-            OBJECT_TYPE.labels(type=item_type).set(result['count'])
-            COUNT_RESULT.set(result['count'])
+            # Patch: Avoid NoneType crash for OBJECT_TYPE and COUNT_RESULT metrics
+            count_val = result.get('count', 0)
+            try:
+                count_val = float(count_val) if count_val is not None else 0.0
+            except Exception:
+                count_val = 0.0
+            OBJECT_TYPE.labels(type=item_type).set(count_val)
+            COUNT_RESULT.set(count_val)
             SEGMENTS_FOUND.set(result.get("segments", 0))
             DIFFERENT_OBJECT_TYPES.set(len(result.get("labels", [])))
             AVG_SEGMENT_RES.set((width * height) / max(result.get("segments", 1), 1))
@@ -596,10 +753,56 @@ class CountResource(Resource):
 
 
 def calculate_count_metrics(predicted, actual):
-    accuracy = 1.0 - abs(predicted - actual) / max(actual, 1)
-    precision = min(predicted / max(actual, 1), 1.0)
-    recall = min(actual / max(predicted, 1), 1.0)
-    return round(accuracy, 4), round(precision, 4), round(recall, 4)
+    """
+    Compute count-based TP/FP/FN then precision/recall/accuracy (count-IoU style).
+    Returns: (accuracy, precision, recall, f1, tp, fp, fn)
+      - tp = min(pred, actual)
+      - fp = max(pred - actual, 0)
+      - fn = max(actual - pred, 0)
+      - precision = tp / (tp + fp)  (if denom==0 -> 1.0 when both 0 else 0.0)
+      - recall    = tp / (tp + fn)  (if denom==0 -> 1.0 when both 0 else 0.0)
+      - accuracy  = tp / (tp + fp + fn)  (if denom==0 -> 1.0)
+    This is the correct way to compute precision/recall from counts when only counts are available.
+    """
+    try:
+        pred = int(predicted) if predicted is not None else 0
+    except Exception:
+        pred = 0
+    try:
+        act = int(actual) if actual is not None else 0
+    except Exception:
+        act = 0
+
+    tp = min(pred, act)
+    fp = max(pred - act, 0)
+    fn = max(act - pred, 0)
+
+    # Precision
+    if (tp + fp) > 0:
+        precision = tp / (tp + fp)
+    else:
+        # if both pred and act are zero -> perfect precision by convention
+        precision = 1.0 if pred == 0 and act == 0 else 0.0
+
+    # Recall
+    if (tp + fn) > 0:
+        recall = tp / (tp + fn)
+        print("recall calc","tp :", tp, "fn ",fn, "recall ",recall)
+    else:
+        recall = 1.0 if pred == 0 and act == 0 else 0.0
+
+    # Accuracy (count-IoU style): intersection / union = tp / (tp+fp+fn)
+    denom = tp + fp + fn
+    accuracy = (tp / denom) if denom > 0 else 1.0
+
+    # F1 (handy)
+    if (precision + recall) > 0:
+        f1 = 2 * precision * recall / (precision + recall)
+    else:
+        f1 = 1.0 if precision == 1.0 and recall == 1.0 else 0.0
+
+    return round(accuracy, 4), round(precision, 4), round(recall, 4), round(f1, 4), int(tp), int(fp), int(fn)
+
 
 # -----------------------
 # Correction endpoint
@@ -636,40 +839,49 @@ class CorrectResource(Resource):
             segments = len(original_result.get("matched_segments"))
             matched_segment_filenames = original_result.get('matched_segment_image_paths', [])
             labels = original_result.get('labels', [])
+            segments_count = original_result.get('segments')
 
             try:
                 update_correction(result_id, correct_count)
             except Exception as e:
                 return {'error': f'Database error: {str(e)}'}, 500
 
-            resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)
+            resnet_acc, resnet_prec, resnet_rec = calculate_count_metrics(detected_count, correct_count)[:3]
             model_metrics["resnet50"]["accuracy"].append(resnet_acc)
             model_metrics["resnet50"]["precision"].append(resnet_prec)
             model_metrics["resnet50"]["recall"].append(resnet_rec)
-
-            sam_acc, sam_prec, sam_rec = calculate_count_metrics(len(matched_segment_filenames), correct_count)
+            print(resnet_acc, resnet_prec, resnet_rec)
+            RESNET_ACCURACY.set(resnet_acc)
+            RESNET_PRECISION.set(resnet_prec)
+            RESNET_RECALL.set(resnet_rec)
+            print(segments_count)
+            sam_acc, sam_prec, sam_rec = calculate_count_metrics(segments_count, correct_count)[:3]
             sam_prec = min(1.0, len(matched_segment_filenames) / max(segments, 1))
             sam_rec = min(1.0, len(matched_segment_filenames) / max(len(labels), 1))
+            SAM_ACCURACY.set(sam_acc)
+            SAM_PRECISION.set(sam_prec)
+            SAM_RECALL.set(sam_rec)
             model_metrics["sam"]["accuracy"].append(sam_acc)
             model_metrics["sam"]["precision"].append(round(sam_prec, 4))
             model_metrics["sam"]["recall"].append(round(sam_rec, 4))
+            print(sam_acc, sam_prec, sam_rec)
 
-            zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)
+            zs_acc, zs_prec, zs_rec = calculate_count_metrics(detected_count, correct_count)[:3]
             model_metrics["zero_shot"]["accuracy"].append(zs_acc)
             model_metrics["zero_shot"]["precision"].append(zs_prec)
             model_metrics["zero_shot"]["recall"].append(zs_rec)
+            print(zs_acc, zs_prec, zs_rec)
+            ZERO_SHOT_ACCURACY.set(zs_acc)
+            ZERO_SHOT_PRECISION.set(zs_prec)
+            ZERO_SHOT_RECALL.set(zs_rec)
 
-            averages = compute_average_metrics()
-            ACCURACY.set(averages["accuracy"])
-            PRECISION.set(averages["precision"])
-            RECALL.set(averages["recall"])
 
             return {
                 'message': 'Correction saved',
                 'result_id': str(result_id),
                 'detected_count': detected_count,
                 'correct_count': correct_count,
-                'average_metrics': averages
+                'average_metrics': model_metrics
             }, 200
 
         except Exception as e:
@@ -787,6 +999,29 @@ def _abs_list_to_urls(abs_paths):
 # -----------------------
 # Prometheus
 # -----------------------
+import json
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# BASE_DIR = group-2/
+METRICS_PATH = os.path.join(BASE_DIR, "artifacts", "metrics.json")
+
+
+def load_safety_metrics():
+    """Load safety model metrics.json and update Prometheus gauges."""
+    base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    path = os.path.join(base_dir, "artifacts", "metrics.json")
+    print("path", path)
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path) as f:
+            data = json.load(f)
+            print(data)
+            if "accuracy" in data:
+                SAFETY_MODEL_ACCURACY.set(data["accuracy"])
+    except Exception as e:
+        print(f"Error loading safety metrics: {e}")
+
+load_safety_metrics()
 @app.route("/metrics")
 def metrics():
     return generate_latest(), 200, {"Content-Type": CONTENT_TYPE_LATEST}
@@ -1095,7 +1330,7 @@ class FewShotTestInference(Resource):
             image_file.save(image_path)
             
             # Run inference
-            from models.model import count_objects
+            from models.model import count_objects ,REQS
             result = count_objects(
                 image_path=image_path,
                 item_type=profile_name,
@@ -1183,3 +1418,21 @@ class FewShotDebugPredictions(Resource):
             import traceback
             traceback.print_exc()
             return {'error': str(e)}, 500
+        
+
+safety_ns = Namespace("Safety", path="/Safety", description="Safety helpers")
+api.add_namespace(safety_ns)
+
+@safety_ns.route('/reasons')
+class SafetyReasons(Resource):
+    def get(self):
+        return {
+            "reasons": {
+                "text":   "Your text suggests a prohibited intent (indirect or direct).",
+                "quick":  "Quick filter detected restricted content.",
+                "vision": "Scene safety flagged the image.",
+            },
+            "cta": "See the usage policy for allowed requests."
+        }, 200
+
+
