@@ -16,6 +16,14 @@ backend/safety/__pycache__/
 backend/safety/*.pyc
 backend/uploads/*
 
+# Ignore large model files
+backend/data/fewshot/**/*.pt
+artifacts/safety_model/*.safetensors
+artifacts/safety_model/model.safetensors
+
+# Ignore .env files
+backend/.env
+
 # Node / frontend
 node_modules/
 front-end/node_modules/
