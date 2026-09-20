@@ -1,0 +1,123 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1500 760" font-family="Helvetica, Arial, sans-serif">
+<rect x="0" y="0" width="1500" height="760" rx="0" fill="#ffffff" stroke="none" stroke-width="2"/>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+  </marker>
+  <marker id="arrowTeal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/>
+  </marker>
+  <marker id="arrowPurple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#7c3aed"/>
+  </marker>
+  <marker id="arrowRed" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+    <path d="M0,0 L10,5 L0,10 z" fill="#b91c1c"/>
+  </marker>
+</defs>
+<text x="750.0" y="34" font-family="Helvetica, Arial, sans-serif" font-size="20" font-weight="700" fill="#0f172a" text-anchor="middle">ML Lifecycle — Data Generation, Adaptation, and Safety Training</text>
+<text x="750.0" y="55" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#64748b" text-anchor="middle">Three independent loops that feed the runtime system shown in docs/architecture.svg</text>
+<text x="280.0" y="90" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">Synthetic Evaluation Loop</text>
+<text x="280.0" y="108" font-family="Helvetica, Arial, sans-serif" font-size="9.5" font-weight="400" fill="#94a3b8" text-anchor="middle" font-style="italic">backend/auto_test_gen.py</text>
+<rect x="60" y="124" width="440" height="116" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+<text x="280.0" y="144" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81" text-anchor="middle">External AI image endpoint</text>
+<rect x="255.26" y="160" width="49.5" height="17" rx="8.5" fill="#dbeafe"/>
+<text x="280.0" y="172" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="700" fill="#1d4ed8" text-anchor="middle" letter-spacing="0.4">REMOTE</text>
+<text x="74" y="192" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  university-hosted (llm-web.aieng.fim.uni-passau.de)</text>
+<text x="74" y="207" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  model flux.1-schnell-gguf, retried with sharpness /</text>
+<text x="74" y="222" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  blank-frame checks</text>
+<path d="M 280.0,240 L 280.0,274" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="290.0" y="246.4" width="187.4" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="290.0" y="257.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">configurable: background, object</text>
+<text x="290.0" y="269.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">type/count, blur, rotation, noise</text>
+<rect x="60" y="274" width="440" height="66" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.6"/>
+<text x="280.0" y="294" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">Synthetic image + known ground truth</text>
+<text x="74" y="310" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  one target object type, expected_count set</text>
+<text x="74" y="325" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  by the generator, not the model</text>
+<path d="M 280.0,340 L 280.0,370" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="290.0" y="344.4" width="117.5" height="17.8" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="290.0" y="355.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">POST /Counting/count</text>
+<rect x="60" y="370" width="440" height="66" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.6"/>
+<text x="280.0" y="390" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">Predicted count</text>
+<text x="74" y="406" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  run_batch_tests() compares detected vs.</text>
+<text x="74" y="421" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  expected_count and records both</text>
+<path d="M 280.0,436 L 280.0,466" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="290.0" y="440.4" width="198.2" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="290.0" y="451.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">local comparison, not auto-fed into</text>
+<text x="290.0" y="463.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">the Accuracy metric</text>
+<rect x="60" y="466" width="440" height="60" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.6"/>
+<text x="280.0" y="486" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">Test evidence</text>
+<text x="74" y="502" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  test_run_batch_tests_count_accuracy_real</text>
+<text x="74" y="517" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  (skipped without an API key / in CI)</text>
+<text x="760.0" y="90" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">Few-Shot Class Adaptation</text>
+<text x="760.0" y="108" font-family="Helvetica, Arial, sans-serif" font-size="9.5" font-weight="400" fill="#94a3b8" text-anchor="middle" font-style="italic">models/resnet_fewshot.py, fewshot.py</text>
+<rect x="540" y="124" width="440" height="96" rx="10" fill="#eef2ff" stroke="#4338ca" stroke-width="1.6"/>
+<text x="760.0" y="144" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#312e81" text-anchor="middle">Exemplar images for a new label</text>
+<text x="554" y="160" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  uploaded by the user, or generated via the</text>
+<text x="554" y="175" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  same external image endpoint</text>
+<text x="554" y="190" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  (POST /FewShot/auto_generate_exemplars)</text>
+<path d="M 760.0,220 L 760.0,268" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="770.0" y="227.4" width="160.5" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="770.0" y="238.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">resize, flip, colour-jitter,</text>
+<text x="770.0" y="250.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">train/val split</text>
+<rect x="540" y="268" width="440" height="66" rx="10" fill="#f8fafc" stroke="#475569" stroke-width="1.6"/>
+<text x="760.0" y="288" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0f172a" text-anchor="middle">Data augmentation</text>
+<text x="554" y="304" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  RandomHorizontalFlip + ColorJitter on the</text>
+<text x="554" y="319" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  training split (torchvision transforms)</text>
+<path d="M 760.0,334 L 760.0,382" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="770.0" y="341.4" width="208.9" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="770.0" y="352.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">AdamW, CrossEntropyLoss synchronous —</text>
+<text x="770.0" y="364.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">blocks the request</text>
+<rect x="540" y="382" width="440" height="76" rx="10" fill="#eef6ff" stroke="#1d4ed8" stroke-width="1.6"/>
+<text x="760.0" y="402" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#1e3a8a" text-anchor="middle">ResNet-50 head fine-tuning</text>
+<text x="554" y="418" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  ImageNet-pretrained backbone, fc [+layer4]</text>
+<text x="554" y="433" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  unfrozen — genuine backprop, not just</text>
+<text x="554" y="448" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  embedding similarity</text>
+<path d="M 760.0,458 L 760.0,506" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<rect x="770.0" y="465.4" width="160.5" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="770.0" y="476.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">checkpoint saved to disk per</text>
+<text x="770.0" y="488.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#334155" text-anchor="start">profile</text>
+<rect x="540" y="506" width="440" height="60" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.6"/>
+<text x="760.0" y="526" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#134e4a" text-anchor="middle">Available at next inference</text>
+<text x="554" y="542" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  model.py re-reads the checkpoint from disk</text>
+<text x="554" y="557" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  on every request — no server restart needed</text>
+<text x="1240.0" y="90" font-family="Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700" fill="#0f172a" text-anchor="middle">Safety Model Training (GPU CI)</text>
+<text x="1240.0" y="108" font-family="Helvetica, Arial, sans-serif" font-size="9.5" font-weight="400" fill="#94a3b8" text-anchor="middle" font-style="italic">orphan branch safety-feature</text>
+<rect x="1020" y="124" width="440" height="76" rx="10" fill="#fff1f2" stroke="#b91c1c" stroke-width="1.6"/>
+<text x="1240.0" y="144" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7f1d1d" text-anchor="middle">Curated military / civilian images</text>
+<text x="1034" y="160" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  data/safety_training/{military,civilian}</text>
+<text x="1034" y="175" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  not committed to the repository (data_readme.md</text>
+<text x="1034" y="190" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  documents the expected layout)</text>
+<path d="M 1240.0,200 L 1240.0,248" fill="none" stroke="#b91c1c" stroke-width="2" marker-end="url(#arrowRed)"/>
+<rect x="1250.0" y="207.4" width="128.3" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="1250.0" y="218.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">git push to the orphan</text>
+<text x="1250.0" y="230.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">safety-feature branch</text>
+<rect x="1020" y="248" width="440" height="66" rx="10" fill="#fff1f2" stroke="#b91c1c" stroke-width="1.6"/>
+<text x="1240.0" y="268" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7f1d1d" text-anchor="middle">GitLab CI, A100-tagged runner</text>
+<text x="1034" y="284" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  train stage: train_safety_model.py</text>
+<text x="1034" y="299" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  test stage: test_safety_model.py</text>
+<path d="M 1240.0,314 L 1240.0,362" fill="none" stroke="#b91c1c" stroke-width="2" marker-end="url(#arrowRed)"/>
+<rect x="1250.0" y="321.4" width="149.8" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="1250.0" y="332.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">fine-tune google/vit-base-</text>
+<text x="1250.0" y="344.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">patch16-224, binary head</text>
+<rect x="1020" y="362" width="440" height="76" rx="10" fill="#fff1f2" stroke="#b91c1c" stroke-width="1.6"/>
+<text x="1240.0" y="382" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7f1d1d" text-anchor="middle">CI artifacts (14-day retention)</text>
+<text x="1034" y="398" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  artifacts/safety_model/ (config + weights)</text>
+<text x="1034" y="413" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  artifacts/metrics.json — pos=0.77, neg=0.22,</text>
+<text x="1034" y="428" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  separation=0.55 (real committed run, 1 epoch)</text>
+<path d="M 1240.0,438 L 1240.0,486" fill="none" stroke="#b91c1c" stroke-width="2" marker-end="url(#arrowRed)"/>
+<rect x="1250.0" y="445.4" width="208.9" height="30.6" rx="4" fill="#ffffff" fill-opacity="0.95"/>
+<text x="1250.0" y="456.0" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">deployed via SAFETY_MODEL_DIR (manual</text>
+<text x="1250.0" y="468.8" font-family="Helvetica, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#b91c1c" text-anchor="start">step, not automatic)</text>
+<rect x="1020" y="486" width="440" height="90" rx="10" fill="#fff1f2" stroke="#b91c1c" stroke-width="1.6"/>
+<text x="1240.0" y="506" font-family="Helvetica, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#7f1d1d" text-anchor="middle">Scene classifier tier of the Safety Gate</text>
+<rect x="1178.99" y="522" width="122.0" height="17" rx="8.5" fill="#fef3c7"/>
+<text x="1240.0" y="534" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="700" fill="#92400e" text-anchor="middle" letter-spacing="0.4">FAIL-OPEN BY DESIGN</text>
+<text x="1034" y="554" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  fails open if weights aren&#x27;t present at the</text>
+<text x="1034" y="569" font-family="Helvetica, Arial, sans-serif" font-size="9" font-weight="400" fill="#334155" text-anchor="start">•  configured path — see Model Card / Limitations</text>
+<rect x="60" y="626" width="1380" height="60" rx="12" fill="#f8fafc" stroke="#334155" stroke-width="2"/>
+<text x="750.0" y="650" font-family="Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#0f172a" text-anchor="middle">All three loops feed the same runtime system</text>
+<text x="750.0" y="670" font-family="Helvetica, Arial, sans-serif" font-size="9.8" font-weight="400" fill="#475569" text-anchor="middle" font-style="italic">evaluation results, adapted classes, and the safety checkpoint are consumed by the pipeline in docs/architecture.svg</text>
+<path d="M 280.0,596 L 280.0,626" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M 760.0,596 L 760.0,626" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+<path d="M 1240.0,596 L 1240.0,626" fill="none" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+</svg>
